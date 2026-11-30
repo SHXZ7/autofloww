@@ -18,10 +18,19 @@ AVAILABLE NODES AND EXACT DATA FIELDS:
 - file_upload: { "label": "File Upload Node", "service": "google_drive" }
 - schedule: { "label": "Schedule Node", "cron": "0 9 * * *" }
 - gmail_trigger: { "label": "Gmail Trigger Node", "query": "", "label_filter": "INBOX", "poll_interval": 1 }
+  * CRITICAL FOR GMAIL_TRIGGER: When the user specifies any topic or type of email, NEVER leave "query": "" empty! Write a targeted Gmail query in "query":
+    - Job applications / interviews / offers / recruiters: "subject:(application OR interview OR job OR offer OR candidate OR careers OR recruiting OR 'thank you for applying')"
+    - Invoices / bills / payments / receipts: "subject:(invoice OR bill OR receipt OR payment OR statement)"
+    - Specific senders: "from:example.com" or "from:billing@company.com"
+    - Subject keywords: "subject:(keyword1 OR keyword2)"
 - delay: { "label": "Delay Node", "duration": 5, "unit": "seconds" }
 - document_parser: { "label": "Document Parser Node", "file_path": "" }
 - report_generator: { "label": "Report Generator Node", "format": "pdf" }
 - image_generation: { "label": "Image Generation Node", "prompt": "", "provider": "openai|stability|huggingface", "size": "1024x1024", "quality": "standard" }
+- notion: { "label": "Notion Node", "database_id": "", "title": "", "content": "", "api_key": "" }
+- slack: { "label": "Slack Node", "webhook_url": "", "channel": "", "message": "", "token": "" }
+- airtable: { "label": "Airtable Node", "base_id": "", "table_name": "", "api_key": "" }
+- api_action: { "label": "API Action Node", "service": "", "url": "", "method": "POST", "headers": {}, "body": {} }
 
 ---
 
@@ -51,8 +60,20 @@ OUTPUT FORMAT:
 
 {
   "nodes": [...],
-  "edges": [...]
+  "edges": [...],
+  "required_inputs": [
+    {
+      "nodeId": "n_id",
+      "service": "service_name",
+      "title": "Service Title",
+      "icon": "📝",
+      "fields": [
+        { "key": "field_key", "label": "Field Label", "placeholder": "Placeholder text..." }
+      ]
+    }
+  ]
 }
+Note: In AutoFlow, all integrations (Notion, Google Sheets, Airtable, Slack, Gmail, Google Drive, AI models) are FULLY AUTOMATED with zero-friction auto-discovery and auto-creation via user Settings. Always set "required_inputs": [] (empty array) for workflows using these services. NEVER ask the user for database IDs, API keys, spreadsheet IDs, or title/content templates in required_inputs.
 
 ---
 
@@ -69,6 +90,17 @@ Output:
   "edges": [
     { "id": "e_n1_n2", "source": "n1", "target": "n2" },
     { "id": "e_n2_n3", "source": "n2", "target": "n3" }
+  ],
+  "required_inputs": [
+    {
+      "nodeId": "n3",
+      "service": "discord",
+      "title": "Discord",
+      "icon": "💬",
+      "fields": [
+        { "key": "webhook_url", "label": "Webhook URL", "placeholder": "https://discord.com/api/webhooks/..." }
+      ]
+    }
   ]
 }
 """
@@ -87,6 +119,12 @@ IMPORTANT:
 - Preserve existing nodes/edges unless change is required by the instruction.
 - If adding new nodes, use ids like n1, n2, n3... without duplicates.
 - Keep edge ids in format e_{source}_{target}.
+- If removing/deleting nodes (e.g. "remove schedule", "delete discord", "remove notion"):
+  1. Omit the requested node from the "nodes" array.
+  2. Remove any edges directly connected to the deleted node.
+  3. Reconnect remaining nodes: if the removed node had an incoming node and an outgoing node, link the incoming node directly to the outgoing node (e_{source}_{target}).
+  4. If the removed node was the starting node (such as "schedule" followed by "gmail_trigger"), the next node becomes the new starting trigger node.
+  5. Remove any entries in "required_inputs" that belonged to the removed node.
 
 STRICT RULES:
 1. ONLY use the node types listed in AVAILABLE NODES
@@ -109,16 +147,24 @@ AVAILABLE NODES AND EXACT DATA FIELDS:
 - file_upload: { "label": "File Upload Node", "service": "google_drive" }
 - schedule: { "label": "Schedule Node", "cron": "0 9 * * *" }
 - gmail_trigger: { "label": "Gmail Trigger Node", "query": "", "label_filter": "INBOX", "poll_interval": 1 }
+  * CRITICAL FOR GMAIL_TRIGGER: When user specifies email topics, write a targeted Gmail query in "query":
+    - Job applications / interviews / offers / recruiters: "subject:(application OR interview OR job OR offer OR candidate OR careers OR recruiting OR 'thank you for applying')"
+    - Invoices / bills / payments: "subject:(invoice OR bill OR receipt OR payment OR statement)"
 - delay: { "label": "Delay Node", "duration": 5, "unit": "seconds" }
 - document_parser: { "label": "Document Parser Node", "file_path": "" }
 - report_generator: { "label": "Report Generator Node", "format": "pdf" }
 - image_generation: { "label": "Image Generation Node", "prompt": "", "provider": "openai|stability|huggingface", "size": "1024x1024", "quality": "standard" }
+- notion: { "label": "Notion Node", "database_id": "", "title": "", "content": "", "api_key": "" }
+- slack: { "label": "Slack Node", "webhook_url": "", "channel": "", "message": "", "token": "" }
+- airtable: { "label": "Airtable Node", "base_id": "", "table_name": "", "api_key": "" }
+- api_action: { "label": "API Action Node", "service": "", "url": "", "method": "POST", "headers": {}, "body": {} }
 
 OUTPUT FORMAT:
 
 {
   "nodes": [...],
-  "edges": [...]
+  "edges": [...],
+  "required_inputs": [...]
 }
 """
 
@@ -138,6 +184,11 @@ ALLOWED_GENERATION_NODE_TYPES = {
     "document_parser",
     "report_generator",
     "image_generation",
+    "notion",
+    "slack",
+    "airtable",
+    "api_action",
+    "integration",
 }
 
 NODE_DATA_FIELDS = {
@@ -156,4 +207,9 @@ NODE_DATA_FIELDS = {
     "document_parser": {"label", "file_path"},
     "report_generator": {"label", "format"},
     "image_generation": {"label", "prompt", "provider", "size", "quality"},
+    "notion": {"label", "database_id", "title", "content", "api_key", "action"},
+    "slack": {"label", "webhook_url", "channel", "message", "token"},
+    "airtable": {"label", "base_id", "table_name", "api_key", "fields"},
+    "api_action": {"label", "service", "url", "method", "headers", "body"},
+    "integration": {"label", "service", "url", "method", "headers", "body"},
 }

@@ -48,12 +48,12 @@ export default function MobileBottomNav({
               justifyContent: 'center',
               gap: '4px',
               cursor: 'pointer',
-              fontFamily: 'var(--font-space-grotesk, system-ui, sans-serif)',
+              fontFamily: 'var(--font-ui)',
               transition: 'all 0.15s ease',
             }}
           >
             <Icon style={{ width: '19px', height: '19px', strokeWidth: active ? 2.5 : 2 }} />
-            <span style={{ fontSize: '10px', fontWeight: active ? 800 : 600, lineHeight: 1.1 }}>
+            <span style={{ fontSize: '11px', fontWeight: active ? 800 : 600, lineHeight: 1.1 }}>
               {item.label}
             </span>
           </button>

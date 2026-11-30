@@ -715,4 +715,4 @@ async def run_report_generator_node(node_data: Dict[str, Any]) -> str:
         return f"Error: {str(e)}"
     except Exception as e:
         print(f"❌ Report generation error: {str(e)}")
-        return f"Report generation failed: {str(e)}"
+        return f"Error: Report generation failed: {str(e)}"

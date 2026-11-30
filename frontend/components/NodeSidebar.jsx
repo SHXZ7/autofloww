@@ -1,499 +1,95 @@
 "use client"
+
+/**
+ * The list of steps beside the canvas. Click a step to add it, or drag it onto the canvas
+ * to place it.
+ */
+
+import { useState } from "react"
+import { ExclamationTriangleIcon, MagnifyingGlassIcon, PlusIcon } from "@heroicons/react/24/outline"
 import { useFlowStore } from "../stores/flowStore"
-import { useAuthStore } from "../stores/authStore"
-import { useState, useEffect } from "react"
-import { ChevronDownIcon, ChevronRightIcon } from "@heroicons/react/24/outline"
+import { STEP_GROUPS, nodeType, stepWarning } from "../lib/nodeTypes"
 
+// The canvas reads this when a step is dropped on it
+export const STEP_DRAG_TYPE = "application/x-autoflow-step"
 
-export default function NodeSidebar() {
-  const { addNode, nodes, edges, model, setModel, availableModels } = useFlowStore()
-  const { isAuthenticated } = useAuthStore()
-  const [isAdding, setIsAdding] = useState(false)
-  const [searchTerm, setSearchTerm] = useState("")
-  const [expandedSections, setExpandedSections] = useState({
-    ai: false,
-    integrations: false,
-    communication: false,
-    automation: false,
-    utilities: false,
-  })
-  const [isLight, setIsLight] = useState(() => {
-    if (typeof window === 'undefined') return false
-    return (localStorage.getItem('theme') || 'dark') === 'light'
-  })
-  useEffect(() => {
-    const update = () => setIsLight(document.documentElement.classList.contains('light'))
-    update()
-    const observer = new MutationObserver(update)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-    return () => observer.disconnect()
-  }, [])
-  const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net'
+export default function NodeSidebar({ onAdded }) {
+  const addNode = useFlowStore((state) => state.addNode)
+  const [query, setQuery] = useState("")
 
-  const runWorkflow = async () => {
-    try {
-      console.log("Starting workflow with nodes:", nodes)
-      console.log("Starting workflow with edges:", edges)
+  const search = query.trim().toLowerCase()
+  const groups = STEP_GROUPS.map((group) => ({
+    ...group,
+    steps: group.steps.filter(([type, about]) => `${nodeType(type).label} ${about}`.toLowerCase().includes(search)),
+  })).filter((group) => group.steps.length > 0)
 
-      if (nodes.length === 0) {
-        alert("No nodes to run. Please add some nodes first.")
-        return
-      }
-
-      // Get auth token
-      const token = localStorage.getItem("token")
-      if (!token) {
-        alert("Authentication required. Please login again.")
-        return
-      }
-
-      const response = await fetch(`${API_BASE_URL}/run`, {
-        method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ nodes, edges }),
-      })
-
-      console.log("Response status:", response.status)
-      const result = await response.json()
-      console.log("Execution result:", result)
-
-      if (response.ok) {
-        alert("Workflow Run Successfully!\nResults: " + JSON.stringify(result.message, null, 2))
-      } else {
-        if (response.status === 401 || response.status === 403) {
-          alert("Authentication expired. Please login again.")
-        } else {
-          alert("Workflow Failed: " + JSON.stringify(result, null, 2))
-        }
-      }
-    } catch (error) {
-      console.error("Workflow execution error:", error)
-      alert("Failed to run workflow: " + error.message)
-    }
+  const add = (type) => {
+    addNode(type)
+    onAdded?.(type)
   }
-
-  const stopScheduledWorkflow = async (workflowId) => {
-    try {
-      console.log(`Attempting to stop workflow: ${workflowId}`)
-      const response = await fetch(`${API_BASE_URL}/schedule/stop/${workflowId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      })
-      const result = await response.json()
-      console.log("Stop response:", result)
-      alert(result.message || result.error)
-    } catch (error) {
-      console.error("Stop workflow error:", error)
-      alert("Failed to stop scheduled workflow")
-    }
-  }
-
-  const listScheduledWorkflows = async () => {
-    try {
-      const response = await fetch(`${API_BASE_URL}/schedule/list`)
-      const result = await response.json()
-      console.log("Scheduled workflows:", result)
-      alert(`Found ${result.count} scheduled workflows. Check console for details.`)
-    } catch (error) {
-      alert("Failed to list scheduled workflows")
-    }
-  }
-
-  const handleAddNode = async (nodeConfig) => {
-    if (isAdding) return
-    setIsAdding(true)
-    
-    // If it's a config object with predefined position, calculate better position
-    if (typeof nodeConfig === "object" && nodeConfig.position) {
-      const currentNodes = nodes
-      const gridSize = 200
-      const maxCols = 4
-      const nodeCount = currentNodes.length
-      const col = nodeCount % maxCols
-      const row = Math.floor(nodeCount / maxCols)
-      
-      const baseX = 100 + (col * gridSize)
-      const baseY = 100 + (row * gridSize)
-      const randomOffsetX = Math.random() * 50 - 25
-      const randomOffsetY = Math.random() * 50 - 25
-      
-      nodeConfig.position = {
-        x: baseX + randomOffsetX,
-        y: baseY + randomOffsetY
-      }
-    }
-    
-    addNode(nodeConfig)
-    setTimeout(() => setIsAdding(false), 500)
-  }
-
-  const toggleSection = (section) => {
-    setExpandedSections((prev) => ({
-      ...prev,
-      [section]: !prev[section],
-    }))
-  }
-
-  const nodeCategories = {
-    ai: {
-      title: "AI",
-      icon: "/images/ai.png",
-      accent: "#8B5CF6",
-      nodes: [
-        { type: "gpt",    label: "GPT",    icon: "/images/gpt.png",    color: "bg-[#00D4FF]" },
-        { type: "claude", label: "Claude", icon: "/images/claude.png", color: "bg-[#00D4FF]" },
-        { type: "gemini", label: "Gemini", icon: "/images/gemini.png", color: "bg-[#00D4FF]" },
-      ],
-    },
-    integrations: {
-      title: "Integrations",
-      icon: "/images/integrations.png",
-      accent: "#3B82F6",
-      nodes: [
-        { type: "webhook", label: "Webhook", icon: "/images/webhook.png", color: "bg-[#FF6B35]" },
-        {
-          type: "google_sheets",
-          label: "Google Sheets",
-          icon: "/images/google_sheets.png",
-          color: "bg-[#FF6B35]",
-          config: {
-            id: Date.now().toString(),
-            type: "google_sheets",
-            position: { x: 0, y: 0 },
-            data: { label: "Google Sheets Node", spreadsheet_id: "", range: "Sheet1!A1", values: [] },
-          },
-        },
-        {
-          type: "file_upload",
-          label: "File Upload",
-          icon: "/images/file_upload.png",
-          color: "bg-[#FF6B35]",
-          config: {
-            id: Date.now().toString(),
-            type: "file_upload",
-            position: { x: 0, y: 0 },
-            data: { label: "File Upload Node", path: "", name: "", mime_type: "", service: "google_drive" },
-          },
-        },
-      ],
-    },
-    communication: {
-      title: "Communication",
-      icon: "/images/communication.png",
-      accent: "#22C55E",
-      nodes: [
-        { type: "email", label: "Email", icon: "/images/email.png", color: "bg-[#6c5ce7]" },
-        {
-          type: "discord",
-          label: "Discord",
-          icon: "/images/discord.png",
-          color: "bg-[#6c5ce7]",
-          config: {
-            id: Date.now().toString(),
-            type: "discord",
-            position: { x: 0, y: 0 },
-            data: { label: "Discord Node", webhook_url: "", message: "", username: "AutoFlow Bot" },
-          },
-        },
-        {
-          type: "whatsapp",
-          label: "WhatsApp",
-          icon: "/images/sms.png",
-          color: "bg-[#6c5ce7]",
-          config: {
-            id: Date.now().toString(),
-            type: "whatsapp",
-            position: { x: 0, y: 0 },
-            data: { label: "WhatsApp Node", to: "", message: "" },
-          },
-        },
-      ],
-    },
-    automation: {
-      title: "Automation",
-      icon: "/images/automation.png",
-      accent: "#F59E0B",
-      nodes: [
-        {
-          type: "schedule",
-          label: "Schedule",
-          icon: "/images/schedule.png",
-          color: "bg-[#9b59b6]",
-          config: {
-            id: Date.now().toString(),
-            type: "schedule",
-            position: { x: 0, y: 0 },
-            data: { label: "Schedule Node", cron: "0 9 * * *" },
-          },
-        },
-        {
-          type: "gmail_trigger",
-          label: "Gmail Trigger",
-          icon: "/images/email.png",
-          color: "bg-[#9b59b6]",
-          config: {
-            id: Date.now().toString(),
-            type: "gmail_trigger",
-            position: { x: 0, y: 0 },
-            data: { label: "Gmail Trigger Node", query: "", label_filter: "INBOX", poll_interval: 1 },
-          },
-        },
-        {
-          type: "delay",
-          label: "Delay",
-          icon: "/images/delay.png",
-          color: "bg-[#9b59b6]",
-          config: {
-            id: Date.now().toString(),
-            type: "delay",
-            position: { x: 0, y: 0 },
-            data: { label: "Delay Node", seconds: 5 },
-          },
-        },
-      ],
-    },
-    utilities: {
-      title: "Utilities",
-      icon: "/images/utilities.png",
-      accent: "#06B6D4",
-      nodes: [
-        {
-          type: "image_generation",
-          label: "Image Generation",
-          icon: "/images/gemini.png",
-          color: "bg-[#1abc9c]",
-          config: {
-            id: Date.now().toString(),
-            type: "image_generation",
-            position: { x: 0, y: 0 },
-            data: {
-              label: "Image Generation Node",
-              prompt: "",
-              provider: "openai",
-              size: "1024x1024",
-              quality: "standard",
-            },
-          },
-        },
-        {
-          type: "document_parser",
-          label: "Document Parser",
-          icon: "/images/document_parser.png",
-          color: "bg-[#1abc9c]",
-          config: {
-            id: Date.now().toString(),
-            type: "document_parser",
-            position: { x: 0, y: 0 },
-            data: { label: "Document Parser Node", file_path: "", supported_types: "PDF, Word, Excel, Text" },
-          },
-        },
-        {
-          type: "report_generator",
-          label: "Report Generator",
-          icon: "/images/report_generator.png",
-          color: "bg-[#1abc9c]",
-          config: {
-            id: Date.now().toString(),
-            type: "report_generator",
-            position: { x: 0, y: 0 },
-            data: {
-              label: "Report Generator Node",
-              title: "AutoFlow Report",
-              content: "# Workflow Report\n\nThis report was generated automatically by AutoFlow.\n\n## Summary\n\nWorkflow executed successfully.",
-              format: "pdf",
-            },
-          },
-        },
-      ],
-    },
-  }
-
-  const filteredCategories = Object.entries(nodeCategories).reduce((acc, [key, category]) => {
-    const filteredNodes = category.nodes.filter((node) => node.label.toLowerCase().includes(searchTerm.toLowerCase()))
-    if (filteredNodes.length > 0) {
-      acc[key] = { ...category, nodes: filteredNodes }
-    }
-    return acc
-  }, {})
 
   return (
-    <div className="h-full flex flex-col" style={{background: isLight ? '#ffffff' : '#0d1527', fontFamily:"var(--font-space-grotesk, system-ui, sans-serif)"}}>
-      <style jsx>{`
-        /* Custom scrollbar for webkit browsers */
-        ::-webkit-scrollbar {
-          width: 6px;
-        }
-        ::-webkit-scrollbar-track {
-          background: rgba(30, 41, 59, 0.3);
-        }
-        ::-webkit-scrollbar-thumb {
-          background: rgba(51, 65, 85, 0.8);
-          border-radius: 4px;
-        }
-        ::-webkit-scrollbar-thumb:hover {
-          background: rgba(71, 85, 105, 0.9);
-        }
-        
-        /* Glassmorphism effect */
-        .glass {
-          background: rgba(255, 255, 255, 0.05);
-          backdrop-filter: blur(10px);
-          border: 1px solid rgba(255, 255, 255, 0.1);
-        }
-        
-        /* Glow effects */
-        .glow {
-          box-shadow: 0 0 20px rgba(0, 212, 255, 0.2);
-        }
-        
-        /* Pulse animation for run button */
-        @keyframes pulse-glow {
-          0%, 100% { box-shadow: 0 0 15px rgba(0, 212, 255, 0.3); }
-          50% { box-shadow: 0 0 25px rgba(0, 212, 255, 0.5); }
-        }
-        
-        .pulse-glow {
-          animation: pulse-glow 2s infinite;
-        }
-        
-        /* Custom hover effect for nodes */
-        .node-card {
-          border: 1px solid transparent;
-          transition: all 0.3s ease;
-          background: rgba(255, 255, 255, 0.03);
-        }
-        
-        .node-card:hover {
-          transform: translateY(-2px);
-          border-color: rgba(0, 212, 255, 0.5);
-          background: rgba(255, 255, 255, 0.08);
-        }
-        
-        /* Gradient border */
-        .gradient-border {
-          position: relative;
-          border-radius: 0.5rem;
-          background: rgba(10, 10, 10, 0.7);
-          z-index: 1;
-        }
-        
-        .gradient-border::before {
-          content: "";
-          position: absolute;
-          inset: -1px;
-          border-radius: 0.6rem;
-          padding: 1px;
-          background: linear-gradient(to right, #00D4FF, #FF6B35);
-          -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-          -webkit-mask-composite: xor;
-          mask-composite: exclude;
-          z-index: -1;
-        }
-      `}</style>
-
-      {/* Search */}
-      <div style={{padding:'14px 12px 10px', borderBottom:'1px solid #E5DCD0', flexShrink:0}}>
-        <input
-          type="text"
-          placeholder="Search nodes…"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          style={{
-            width:'100%', boxSizing:'border-box',
-            background: '#F6F1EA',
-            border: '1px solid #E5DCD0',
-            borderRadius:'10px', padding:'8px 12px',
-            color: '#241812', fontSize:'13px',
-            fontFamily:"var(--font-space-grotesk, system-ui, sans-serif)",
-            outline:'none',
-            transition: 'border-color 0.15s ease',
-          }}
-          onFocus={e => e.currentTarget.style.borderColor = '#EB5E3D'}
-          onBlur={e => e.currentTarget.style.borderColor = '#E5DCD0'}
-        />
+    <div className="flex h-full flex-col bg-white text-[#241812]">
+      <div className="border-b border-[#EFE8DF] p-3">
+        <label className="relative block">
+          <span className="sr-only">Search steps</span>
+          <MagnifyingGlassIcon aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8A7C72]" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search steps"
+            className="auth-field w-full rounded-lg border border-[#E5DCD0] bg-[#FCFAF7] py-2 pl-9 pr-3 text-base text-[#241812] outline-none placeholder:text-[#A89C94] focus:border-[#EB5E3D] focus:bg-white focus:ring-4 focus:ring-[#EB5E3D]/15 sm:text-[13px]"
+          />
+        </label>
+        <p className="mt-2 px-0.5 text-[11px] text-[#8A7C72]">Click to add, or drag onto the canvas.</p>
       </div>
 
-      {/* Node Categories */}
-      <div className="flex-1 overflow-y-auto" style={{padding:'10px', display:'flex', flexDirection:'column', gap:'4px'}}>
-        {Object.entries(filteredCategories).map(([key, category]) => (
-          <div key={key} className="space-y-2">
-            {/* Category Header */}
-            <button
-              onClick={() => toggleSection(key)}
-              style={{
-                width:'100%', display:'flex', alignItems:'center', justifyContent:'space-between',
-                padding:'9px 12px', borderRadius:'10px', border:'none',
-                background: expandedSections[key] ? '#EDE6DC' : 'transparent',
-                cursor:'pointer', transition:'all 0.15s ease',
-              }}
-              onMouseEnter={e => { if (!expandedSections[key]) e.currentTarget.style.background = '#F6F1EA' }}
-              onMouseLeave={e => { if (!expandedSections[key]) e.currentTarget.style.background = 'transparent' }}
-            >
-              <div style={{display:'flex', alignItems:'center', gap:'8px'}}>
-                {category.icon.startsWith('/') ? <img src={category.icon} alt="" style={{width:'20px', height:'20px', objectFit:'contain', flexShrink:0}} /> : <span style={{fontSize:'16px'}}>{category.icon}</span>}
-                <span style={{fontSize:'13.5px', fontWeight:'700', color: '#241812', fontFamily:"var(--font-space-grotesk, system-ui, sans-serif)"}}>{category.title}</span>
-                <span style={{fontSize:'11px', color: '#736357', fontWeight:'600', background:'#E5DCD0', padding:'1px 6px', borderRadius:'8px', fontFamily:"var(--font-space-grotesk, system-ui, sans-serif)"}}>{category.nodes.length}</span>
-              </div>
-              {expandedSections[key]
-                ? <ChevronDownIcon style={{width:'15px', height:'15px', color: '#241812'}} />
-                : <ChevronRightIcon style={{width:'15px', height:'15px', color: '#736357'}} />
-              }
-            </button>
-
-            {/* Category Nodes */}
-            {expandedSections[key] && (
-              <div style={{display:'flex', flexWrap:'wrap', gap:'6px', padding:'6px 4px 8px'}}>
-                {category.nodes.map((node) => {
-                  const accent = category.accent || '#EB5E3D'
-                  return (
-                  <button
-                    key={node.type}
-                    onClick={() => handleAddNode(node.config || node.type)}
-                    disabled={isAdding}
-                    title={node.label}
-                    style={{
-                      display:'flex', alignItems:'center', gap:'6px',
-                      padding:'7px 12px',
-                      borderRadius:'8px',
-                      border: '1px solid #E5DCD0',
-                      background: '#F6F1EA',
-                      color: isAdding ? '#736357' : '#241812',
-                      fontSize:'13px', fontWeight:'600',
-                      fontFamily:"var(--font-space-grotesk, system-ui, sans-serif)",
-                      cursor: isAdding ? 'not-allowed' : 'pointer',
-                      transition:'all 0.15s ease',
-                      whiteSpace:'nowrap',
-                    }}
-                    onMouseEnter={e => {
-                      if (!isAdding) {
-                        e.currentTarget.style.background = '#EDE6DC'
-                        e.currentTarget.style.borderColor = '#EB5E3D'
-                        e.currentTarget.style.color = '#EB5E3D'
-                      }
-                    }}
-                    onMouseLeave={e => {
-                      e.currentTarget.style.background = '#F6F1EA'
-                      e.currentTarget.style.borderColor = '#E5DCD0'
-                      e.currentTarget.style.color = '#241812'
-                    }}
-                  >
-                    {node.icon.startsWith('/')
-                      ? <img src={node.icon} alt="" style={{width:'16px', height:'16px', objectFit:'contain', flexShrink:0}} />
-                      : <span style={{fontSize:'15px'}}>{node.icon}</span>
-                    }
-                    {node.label}
-                  </button>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pt-1">
+        {groups.length === 0 && <p className="px-3 py-8 text-center text-[13px] text-[#736357]">No step matches that.</p>}
+        {groups.map((group) => (
+          <section key={group.title} aria-label={group.title} className="mt-3">
+            <h3 className="mb-1 px-2 text-[11px] font-semibold text-[#8A7C72]">{group.title}</h3>
+            <ul>
+              {group.steps.map(([type, about]) => {
+                const { label, icon: Icon, colour } = nodeType(type)
+                const warning = stepWarning(type)
+                return (
+                  <li key={type}>
+                    <button
+                      type="button"
+                      draggable
+                      onDragStart={(event) => {
+                        event.dataTransfer.setData(STEP_DRAG_TYPE, type)
+                        event.dataTransfer.effectAllowed = "move"
+                      }}
+                      onClick={() => add(type)}
+                      title={warning || `Add ${label}`}
+                      className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#F6F1EA] active:cursor-grabbing"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white shadow-sm"
+                        style={{ backgroundColor: colour }}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5 text-[13px] font-semibold">
+                          {label}
+                          {warning && <ExclamationTriangleIcon aria-label="Does not run yet" className="h-3.5 w-3.5 shrink-0 text-[#B7791F]" />}
+                        </span>
+                        <span className="block truncate text-[11px] leading-snug text-[#8A7C72]">{warning || about}</span>
+                      </span>
+                      <PlusIcon aria-hidden="true" className="h-4 w-4 shrink-0 text-[#A89C94] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
         ))}
       </div>
-
     </div>
   )
 }

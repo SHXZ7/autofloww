@@ -1,315 +1,306 @@
 "use client"
-import { useEffect, useState } from 'react'
-import { useRouter, usePathname } from 'next/navigation'
-import { useAuthStore } from '../../stores/authStore'
-import TopNav from '../../components/TopNav'
-import MobileBottomNav from '../../components/MobileBottomNav'
-import { ArrowPathIcon, CheckCircleIcon, XCircleIcon, ClockIcon, PlayIcon, ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/24/outline'
+
+import { useCallback, useEffect, useState } from "react"
+import Link from "next/link"
 import {
-  BoltIcon,
-  RectangleStackIcon,
-  DocumentDuplicateIcon,
+  ArrowPathIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ExclamationTriangleIcon,
   PlayCircleIcon,
-  Cog6ToothIcon,
-} from '@heroicons/react/24/outline'
+  XMarkIcon,
+} from "@heroicons/react/24/outline"
+import AppShell, { PageBody, PageHeader } from "../../components/shell/AppShell"
+import Hero, { HeroText, Meter } from "../../components/shell/Hero"
+import { Empty, Loading, SearchBox, Segmented, Toolbar } from "../../components/shell/Toolbar"
+import { secondary, surface } from "../../components/shell/ui"
+import { dayLabel, serverDate, timeOfDay } from "../../lib/dates"
+import { nodeType } from "../../lib/nodeTypes"
 
-const GLOBAL_CSS = `
-  *, *::before, *::after { box-sizing: border-box; }
-  body { font-family: var(--font-space-grotesk, system-ui, sans-serif); background: #F6F1EA; margin: 0; -webkit-font-smoothing: antialiased; }
-  ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: #E5DCD0; border-radius: 8px; }
-  .run-row { transition: background 0.12s ease; }
-  .run-row:hover { background: #EDE6DC !important; }
-  .logs-btn:hover { background: #E5DCD0 !important; color: #EB5E3D !important; border-color: #EB5E3D !important; }
-`
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net"
 
-const STATUS_STYLES = {
-  success: { color: '#2EA38D', bg: 'rgba(46,163,141,0.12)', border: 'rgba(46,163,141,0.25)', icon: CheckCircleIcon, label: 'Success' },
-  failed:  { color: '#E05252', bg: 'rgba(224,82,82,0.12)',  border: 'rgba(224,82,82,0.25)',  icon: XCircleIcon,     label: 'Failed'  },
-  running: { color: '#EB5E3D', bg: 'rgba(235,94,61,0.12)', border: 'rgba(235,94,61,0.25)', icon: ArrowPathIcon,   label: 'Running' },
-  pending: { color: '#DDA449', bg: 'rgba(221,164,73,0.12)', border: 'rgba(221,164,73,0.25)', icon: ClockIcon,      label: 'Pending' },
+// The server returns at most this many runs
+const HISTORY_LIMIT = 50
+const FILTERS = ["All", "Succeeded", "Failed"]
+// Outputs longer than this start collapsed
+const LONG_OUTPUT = 220
+
+const failed = (run) => String(run.status).toLowerCase() === "failed"
+const runName = (run) => run.workflow_name || run.name || "Unnamed workflow"
+
+function duration(ms) {
+  if (ms === undefined || ms === null) return "—"
+  if (ms < 1000) return `${ms} ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`
+  return `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`
 }
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net'
-
-const MOBILE_NAV_ITEMS = [
-  { href: '/', label: 'Flow', icon: BoltIcon },
-  { href: '/workflows', label: 'Workflows', icon: RectangleStackIcon },
-  { href: '/templates', label: 'Templates', icon: DocumentDuplicateIcon },
-  { href: '/runs', label: 'Runs', icon: PlayCircleIcon },
-  { href: '/settings', label: 'Settings', icon: Cog6ToothIcon },
-]
-
-function formatDuration(ms) {
-  if (!ms && ms !== 0) return '—'
-  if (ms < 1000) return `${ms}ms`
-  return `${(ms / 1000).toFixed(1)}s`
-}
-
-function formatDate(dateStr) {
-  if (!dateStr) return '—'
-  try {
-    return new Date(dateStr).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
-  } catch { return dateStr }
+/** What each step of a run reported, in the order the steps were saved. */
+function stepResults(run) {
+  const results = run.result && typeof run.result === "object" ? run.result : {}
+  const known = (run.nodes || []).map((node) => ({
+    id: node.id,
+    type: node.type,
+    label: node.data?.label || nodeType(node.type).label,
+    output: results[node.id],
+  }))
+  // Anything reported that is not tied to a step, such as a failure of the whole run
+  const other = Object.entries(results)
+    .filter(([id]) => !known.some((step) => step.id === id))
+    .map(([id, output]) => ({ id, label: id === "error" ? "Workflow error" : id, output, general: true }))
+  return [...other, ...known].map((step) => {
+    const text = step.output === undefined || step.output === null
+      ? ""
+      : typeof step.output === "string" ? step.output : JSON.stringify(step.output, null, 2)
+    const state = step.general && step.id === "error" ? "error"
+      : /^error/i.test(text) ? "error"
+        : /^skipped/i.test(text) || !text ? "none"
+          : "ok"
+    return { ...step, text, state }
+  })
 }
 
 export default function RunsPage() {
-  const router = useRouter()
-  const pathname = usePathname()
-  const { isAuthenticated, loading, checkAuth } = useAuthStore()
+  return (
+    <AppShell>
+      <Runs />
+    </AppShell>
+  )
+}
+
+function Runs() {
   const [runs, setRuns] = useState([])
-  const [fetching, setFetching] = useState(true)
-  const [statusFilter, setStatusFilter] = useState('All')
-  const [expandedRun, setExpandedRun] = useState(null)
-  const [isMobile, setIsMobile] = useState(false)
+  const [load, setLoad] = useState("loading") // "loading" | "ready" | "error"
+  const [refreshing, setRefreshing] = useState(false)
+  const [filter, setFilter] = useState("All")
+  const [query, setQuery] = useState("")
+  const [open, setOpen] = useState(null)
 
-  useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth <= 900)
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
+  const fetchRuns = useCallback(
+    () =>
+      fetch(`${API_BASE_URL}/executions`, { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } })
+        .then((response) => (response.ok ? response.json() : Promise.reject(new Error("failed"))))
+        .then((data) => {
+          const list = Array.isArray(data) ? data : data?.executions
+          if (!Array.isArray(list)) throw new Error("no list")
+          setRuns(list)
+          setLoad("ready")
+        })
+        .catch(() => setLoad("error")),
+    [],
+  )
+  useEffect(() => { fetchRuns() }, [fetchRuns])
 
-  useEffect(() => { checkAuth() }, [checkAuth])
-  useEffect(() => {
-    if (!loading && isAuthenticated === false) router.push('/homepage')
-  }, [loading, isAuthenticated, router])
-
-  const fetchRuns = async () => {
-    setFetching(true)
-    try {
-      const token = localStorage.getItem('token')
-      const res = await fetch(`${API_BASE_URL}/executions`, {
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setRuns(Array.isArray(data) ? data : data.executions || [])
-      } else {
-        setRuns([])
-      }
-    } catch {
-      setRuns([])
-    } finally {
-      setFetching(false)
-    }
+  const refresh = async () => {
+    setRefreshing(true)
+    if (load === "error") setLoad("loading")
+    await fetchRuns()
+    setRefreshing(false)
   }
 
-  useEffect(() => {
-    if (!isAuthenticated) return
-    fetchRuns()
-  }, [isAuthenticated])
+  const ready = load === "ready"
+  const bad = runs.filter(failed).length
+  const good = runs.length - bad
+  const rate = runs.length ? good / runs.length : 0
+  const pending = load === "loading" ? "…" : "–"
+  const total = runs.length >= HISTORY_LIMIT ? `${HISTORY_LIMIT}+` : runs.length
 
-  const STATUS_TABS = ['All', 'Success', 'Failed', 'Running']
-  const filtered = statusFilter === 'All'
-    ? runs
-    : runs.filter(r => (r.status || '').toLowerCase() === statusFilter.toLowerCase())
+  const search = query.trim().toLowerCase()
+  const shown = runs.filter(
+    (run) =>
+      (filter === "All" || failed(run) === (filter === "Failed")) && runName(run).toLowerCase().includes(search),
+  )
 
-  const colors = {
-    pageBg: '#F6F1EA',
-    panelBg: '#FFFFFF',
-    panelBorder: '#E5DCD0',
-    heading: '#241812',
-    text: '#241812',
-    muted: '#736357',
-    tabBg: '#EDE6DC',
-    tabActiveBg: '#EB5E3D',
-    rowExpandedBg: '#F6F1EA',
-    logsSectionBg: '#F6F1EA',
-    logsBoxBg: '#FFFFFF',
+  // Newest first already, so each day's runs sit together
+  const days = []
+  for (const run of shown) {
+    const date = serverDate(run.created_at)
+    const label = dayLabel(date)
+    if (days.at(-1)?.label !== label) days.push({ label, runs: [] })
+    days.at(-1).runs.push({ run, date })
   }
-
-  if (loading || !isAuthenticated) return null
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'row', height: isMobile ? '100dvh' : '100vh', background: colors.pageBg, fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)", overflow: 'hidden' }}>
-      <style jsx global>{GLOBAL_CSS}</style>
-      {!isMobile && <TopNav />}
+    <PageBody>
+      <PageHeader title="Run history" description="See how each run went, step by step.">
+        <button type="button" onClick={refresh} disabled={refreshing} className={`${secondary} !py-2.5`}>
+          <ArrowPathIcon aria-hidden="true" className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+          Refresh
+        </button>
+      </PageHeader>
 
-      <div style={{ flex: 1, overflow: 'auto', padding: isMobile ? '18px 14px 96px' : '32px 40px' }}>
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: isMobile ? 'flex-start' : 'center', justifyContent: 'space-between', marginBottom: isMobile ? '18px' : '28px', gap: '12px', flexDirection: isMobile ? 'column' : 'row' }}>
-          <div>
-            <h1 style={{ fontSize: isMobile ? '22px' : '26px', fontWeight: '800', color: colors.heading, margin: 0, letterSpacing: '-0.02em' }}>Execution History</h1>
-            <p style={{ fontSize: '13px', color: colors.muted, margin: '4px 0 0', fontWeight: '500' }}>Monitor every workflow run and inspect logs</p>
-          </div>
-          <button
-            onClick={fetchRuns}
-            disabled={fetching}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '6px',
-              padding: '8px 16px', borderRadius: '10px', border: `1px solid ${colors.panelBorder}`,
-              background: '#EDE6DC', color: '#241812', fontSize: '13px', fontWeight: '700', cursor: fetching ? 'default' : 'pointer',
-              fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)",
-              opacity: fetching ? 0.6 : 1,
-              transition: 'all 0.15s ease',
-            }}
-            onMouseEnter={e => { if (!fetching) { e.currentTarget.style.background = '#E5DCD0'; e.currentTarget.style.color = '#EB5E3D' } }}
-            onMouseLeave={e => { e.currentTarget.style.background = '#EDE6DC'; e.currentTarget.style.color = '#241812' }}
-          >
-            <ArrowPathIcon style={{ width: '15px', height: '15px', strokeWidth: 2, animation: fetching ? 'spin 1s linear infinite' : 'none' }} />
-            Refresh
-          </button>
+      <Hero
+        label="Run overview"
+        figures={[
+          { label: "Runs", value: ready ? total : pending, bar: <Meter share={ready && runs.length ? 1 : 0} colour="#EB5E3D" />, onClick: () => setFilter("All") },
+          { label: "Succeeded", value: ready ? good : pending, bar: <Meter share={ready ? rate : 0} />, onClick: () => setFilter("Succeeded") },
+          { label: "Failed", value: ready ? bad : pending, bar: <Meter share={ready && runs.length ? bad / runs.length : 0} colour="#F2765A" />, onClick: () => setFilter("Failed") },
+        ]}
+      >
+        <HeroText
+          title={ready && runs.length ? `${Math.round(rate * 100)}% succeeded` : "Your runs"}
+          text={ready && runs.length
+            ? `Across your latest ${runs.length} ${runs.length === 1 ? "run" : "runs"}.`
+            : "Every time a workflow runs, the result is recorded here."}
+        />
+      </Hero>
+
+      {load === "loading" && <div className="mt-5"><Loading>Loading your runs…</Loading></div>}
+
+      {load === "error" && (
+        <div className="mt-5">
+          <Empty alert icon={ExclamationTriangleIcon} title="Your runs could not be loaded" text="Check your connection and try again.">
+            <button type="button" onClick={refresh} className={secondary}>Try again</button>
+          </Empty>
         </div>
+      )}
 
-        {/* Status filter tabs */}
-        <div style={{ display: 'flex', gap: '4px', marginBottom: '20px', background: colors.tabBg, borderRadius: '12px', padding: '4px', width: isMobile ? '100%' : 'fit-content', border: `1px solid ${colors.panelBorder}`, overflowX: 'auto' }}>
-          {STATUS_TABS.map(tab => (
-            <button
-              key={tab}
-              onClick={() => setStatusFilter(tab)}
-              style={{
-                padding: '6px 16px', borderRadius: '8px', border: 'none', cursor: 'pointer',
-                minWidth: isMobile ? '72px' : 'auto',
-                background: statusFilter === tab ? colors.tabActiveBg : 'transparent',
-                color: statusFilter === tab ? '#FFFFFF' : colors.muted,
-                fontSize: '12.5px', fontWeight: statusFilter === tab ? '700' : '600',
-                fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)", transition: 'all 0.15s ease',
-              }}
-            >
-              {tab}
-            </button>
-          ))}
+      {ready && runs.length === 0 && (
+        <div className="mt-5">
+          <Empty icon={PlayCircleIcon} title="No runs yet" text="Open a workflow and press Run. Its result will appear here.">
+            <Link href="/" className={secondary}>Open the editor</Link>
+            <Link href="/templates" className={secondary}>Browse templates</Link>
+          </Empty>
         </div>
+      )}
 
-        {/* Table */}
-        <div style={{ background: colors.panelBg, border: `1px solid ${colors.panelBorder}`, borderRadius: '16px', overflow: 'hidden', boxShadow: '0 4px 16px rgba(36,24,18,0.04)' }}>
-          {/* Table header */}
-          {!isMobile && (
-          <div style={{
-            display: 'grid', gridTemplateColumns: '2fr 1fr 1.5fr 1fr 80px',
-            padding: '14px 20px', borderBottom: `1px solid ${colors.panelBorder}`,
-            background: '#F6F1EA',
-          }}>
-            {['Workflow', 'Status', 'Started', 'Duration', 'Logs'].map(h => (
-              <span key={h} style={{ fontSize: '11px', fontWeight: '800', color: colors.muted, textTransform: 'uppercase', letterSpacing: '0.08em' }}>{h}</span>
-            ))}
-          </div>
-          )}
+      {ready && runs.length > 0 && (
+        <>
+          <Toolbar>
+            <Segmented label="Filter by result" options={FILTERS} value={filter} onChange={setFilter} />
+            <SearchBox label="Search by workflow" value={query} onChange={setQuery} />
+          </Toolbar>
 
-          {fetching ? (
-            <div style={{ padding: '48px', textAlign: 'center', color: colors.muted, fontSize: '13px', fontWeight: '500' }}>Loading executions…</div>
-          ) : filtered.length === 0 ? (
-            <div style={{ padding: '72px 0', textAlign: 'center' }}>
-              <div style={{ width: '48px', height: '48px', borderRadius: '14px', background: '#EDE6DC', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px', color: '#EB5E3D' }}>
-                <PlayIcon style={{ width: '22px', height: '22px' }} />
-              </div>
-              <div style={{ color: colors.heading, fontSize: '15px', fontWeight: '700', marginBottom: '6px' }}>No executions yet</div>
-              <div style={{ color: colors.muted, fontSize: '13px' }}>Run a workflow to see logs and history here</div>
-            </div>
+          {shown.length === 0 ? (
+            <Empty icon={PlayCircleIcon} title="No run matches that" text="Try another word, or show everything again.">
+              <button type="button" onClick={() => { setQuery(""); setFilter("All") }} className={secondary}>Show all</button>
+            </Empty>
           ) : (
-            filtered.map((run, i) => {
-              const s = STATUS_STYLES[run.status?.toLowerCase()] || STATUS_STYLES.pending
-              const StatusIcon = s.icon
-              const isExpanded = expandedRun === (run._id || i)
-              const toggleExpand = () => setExpandedRun(isExpanded ? null : (run._id || i))
-              return (
-                <div key={run._id || i} style={{ borderBottom: `1px solid ${colors.panelBorder}` }}>
-                  {/* Row */}
-                  <div
-                    className="run-row"
-                    style={{
-                      display: isMobile ? 'flex' : 'grid',
-                      gridTemplateColumns: isMobile ? undefined : '2fr 1fr 1.5fr 1fr 80px',
-                      flexDirection: isMobile ? 'column' : undefined,
-                      gap: isMobile ? '10px' : undefined,
-                      padding: isMobile ? '14px 14px' : '14px 20px',
-                      alignItems: isMobile ? 'flex-start' : 'center',
-                      background: isExpanded ? colors.rowExpandedBg : 'transparent',
-                    }}
-                  >
-                    <span style={{ fontSize: '13.5px', color: colors.text, fontWeight: '700', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingRight: '12px' }}>
-                      {run.workflow_name || run.name || 'Unnamed Workflow'}
-                    </span>
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                      <span>
-                        <span style={{
-                          display: 'inline-flex', alignItems: 'center', gap: '5px',
-                          padding: '3px 10px', borderRadius: '20px', background: s.bg,
-                          color: s.color, border: `1px solid ${s.border || 'transparent'}`,
-                          fontSize: '11.5px', fontWeight: '700',
-                        }}>
-                          <StatusIcon style={{ width: '12px', height: '12px' }} />
-                          {s.label}
-                        </span>
-                      </span>
-                      <span style={{ fontSize: '12.5px', color: colors.muted, fontWeight: '500' }}>
-                        {formatDate(run.created_at)}
-                      </span>
-                      <span style={{ fontSize: '12.5px', color: colors.muted, fontWeight: '500' }}>
-                        {formatDuration(run.duration_ms)}
-                      </span>
-                    </div>
-                    <span>
-                      <button
-                        className="logs-btn"
-                        onClick={toggleExpand}
-                        style={{
-                          display: 'inline-flex', alignItems: 'center', gap: '4px',
-                          padding: '5px 12px', borderRadius: '8px', border: `1px solid ${colors.panelBorder}`,
-                          background: isExpanded ? '#EDE6DC' : '#F6F1EA',
-                          color: isExpanded ? '#EB5E3D' : colors.heading,
-                          fontSize: '11.5px', fontWeight: '700', cursor: 'pointer',
-                          fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)",
-                          transition: 'all 0.15s ease',
-                          borderColor: isExpanded ? '#EB5E3D' : colors.panelBorder,
-                        }}
-                      >
-                        {isExpanded
-                          ? <ChevronDownIcon style={{ width: '12px', height: '12px' }} />
-                          : <ChevronRightIcon style={{ width: '12px', height: '12px' }} />
-                        }
-                        View
-                      </button>
-                    </span>
-                  </div>
-
-                  {/* Expanded logs */}
-                  {isExpanded && (
-                    <div style={{ padding: isMobile ? '0 14px 16px' : '0 20px 18px', background: colors.logsSectionBg }}>
-                      <div style={{
-                        background: colors.logsBoxBg, border: `1px solid ${colors.panelBorder}`, borderRadius: '12px',
-                        padding: '14px 16px', fontSize: '12px', fontFamily: 'monospace',
-                        color: colors.text, maxHeight: isMobile ? '180px' : '260px', overflowY: 'auto',
-                        boxShadow: '0 2px 8px rgba(36,24,18,0.03)',
-                      }}>
-                        {run.result && typeof run.result === 'object' ? (
-                          Object.entries(run.result).map(([nodeId, val]) => (
-                            <div key={nodeId} style={{ marginBottom: '10px' }}>
-                              <span style={{ color: '#EB5E3D', fontWeight: 700 }}>Node {nodeId}</span>
-                              <span style={{ color: colors.muted }}> → </span>
-                              <span style={{
-                                color: typeof val === 'string' && val.toLowerCase().startsWith('error') ? '#E05252' : '#2EA38D',
-                                fontWeight: 600,
-                              }}>
-                                {typeof val === 'string' ? val : JSON.stringify(val, null, 2)}
-                              </span>
-                            </div>
-                          ))
-                        ) : (
-                          <span style={{ color: colors.muted }}>{run.result ? JSON.stringify(run.result) : 'No output recorded'}</span>
-                        )}
-                      </div>
-                      <div style={{ marginTop: '8px', fontSize: '11px', color: colors.muted, fontWeight: '600' }}>
-                        {run.nodes?.length || 0} nodes · {run.edges?.length || 0} edges
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )
-            })
+            <div className="space-y-6">
+              {days.map((day) => (
+                <section key={day.label} aria-label={day.label}>
+                  <h2 className="mb-2.5 text-[13px] font-bold !text-[#736357]">{day.label}</h2>
+                  <ul className={`divide-y divide-[#EFE8DF] overflow-hidden ${surface}`}>
+                    {day.runs.map(({ run, date }, i) => {
+                      const key = run._id || `${day.label}-${i}`
+                      return (
+                        <RunRow
+                          key={key}
+                          run={run}
+                          date={date}
+                          open={open === key}
+                          onToggle={() => setOpen(open === key ? null : key)}
+                        />
+                      )
+                    })}
+                  </ul>
+                </section>
+              ))}
+              {runs.length >= HISTORY_LIMIT && (
+                <p className="text-center text-xs text-[#8A7C72]">Showing your latest {HISTORY_LIMIT} runs.</p>
+              )}
+            </div>
           )}
-        </div>
+        </>
+      )}
+    </PageBody>
+  )
+}
 
-        {isMobile && (
-          <MobileBottomNav
-            items={MOBILE_NAV_ITEMS}
-            pathname={pathname}
-            onNavigate={(href) => router.push(href)}
-            isLight={true}
-          />
-        )}
+function RunRow({ run, date, open, onToggle }) {
+  const bad = failed(run)
+  const nodes = run.nodes || []
+  const panel = `run-${run._id}`
+
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-controls={panel}
+        className={`flex w-full cursor-pointer items-center gap-3 px-3.5 py-3.5 text-left transition-colors hover:bg-[#FCFAF7] sm:gap-4 sm:px-5 ${open ? "bg-[#FCFAF7]" : ""}`}
+      >
+        <span aria-hidden="true" className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${bad ? "bg-[#FDF1EF] text-[#C2441F]" : "bg-[#E4F4EF] text-[#1F7A69]"}`}>
+          {bad ? <XMarkIcon className="h-4 w-4 stroke-[3]" /> : <CheckIcon className="h-4 w-4 stroke-[3]" />}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-bold text-[#241812]">{runName(run)}</span>
+          <span className="block text-xs text-[#736357]">
+            <span className={`font-semibold ${bad ? "text-[#C2441F]" : "text-[#1F7A69]"}`}>{bad ? "Failed" : "Succeeded"}</span>
+            {" · "}{timeOfDay(date)}{" · "}{duration(run.duration_ms)}
+          </span>
+        </span>
+        <span aria-hidden="true" className="hidden items-center gap-1 md:flex">
+          {nodes.slice(0, 6).map((node, i) => {
+            const { icon: Icon, colour } = nodeType(node.type)
+            return (
+              <span key={node.id || i} className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#E5DCD0] bg-white" style={{ color: colour }}>
+                <Icon className="h-3.5 w-3.5" />
+              </span>
+            )
+          })}
+          {nodes.length > 6 && <span className="ml-1 text-xs font-semibold text-[#8A7C72]">+{nodes.length - 6}</span>}
+        </span>
+        <ChevronDownIcon aria-hidden="true" className={`h-4 w-4 shrink-0 text-[#8A7C72] transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+
+      {open && (
+        <div id={panel} className="border-t border-[#EFE8DF] bg-[#FCFAF7] px-3.5 py-4 sm:px-5">
+          <StepList steps={stepResults(run)} />
+        </div>
+      )}
+    </li>
+  )
+}
+
+const STATES = {
+  ok: ["Done", "text-[#1F7A69]"],
+  error: ["Error", "text-[#C2441F]"],
+  none: ["No result", "text-[#8A7C72]"],
+}
+
+function StepList({ steps }) {
+  if (steps.length === 0) return <p className="text-[13px] text-[#736357]">No output was recorded for this run.</p>
+  return (
+    <ol className="space-y-2.5">
+      {steps.map((step) => (
+        <Step key={step.id} step={step} />
+      ))}
+    </ol>
+  )
+}
+
+function Step({ step }) {
+  const [expanded, setExpanded] = useState(false)
+  const { icon: Icon, colour } = step.general ? { icon: ExclamationTriangleIcon, colour: "#C2441F" } : nodeType(step.type)
+  const long = step.text.length > LONG_OUTPUT || step.text.split("\n").length > 4
+  const [label, tone] = /^skipped/i.test(step.text) ? ["Skipped", STATES.none[1]] : STATES[step.state]
+
+  return (
+    <li className={`rounded-xl border bg-white p-3 ${step.state === "error" ? "border-[#F0C4BC]" : "border-[#E5DCD0]"}`}>
+      <div className="flex items-center gap-2.5">
+        <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#F6F1EA]" style={{ color: colour }}>
+          <Icon className="h-4 w-4" />
+        </span>
+        <h3 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[#241812]">{step.label}</h3>
+        <span className={`shrink-0 text-xs font-semibold ${tone}`}>{label}</span>
       </div>
-    </div>
+      {step.text && (
+        <>
+          {/* Padding sits outside the clamped text, or a sliver of the next line shows in it */}
+          <div className="mt-2 rounded-lg bg-[#F6F1EA] px-3 py-2">
+            <pre className={`whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[#3D2E26] ${long && !expanded ? "line-clamp-4" : ""}`}>
+              {step.text}
+            </pre>
+          </div>
+          {long && (
+            <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded} className="mt-1.5 cursor-pointer text-xs font-semibold text-[#C2441F] hover:underline">
+              {expanded ? "Show less" : "Show all"}
+            </button>
+          )}
+        </>
+      )}
+    </li>
   )
 }

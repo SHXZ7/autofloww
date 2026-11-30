@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useAuthStore } from '../stores/authStore'
+import { LogoMark } from "./Logo"
 import {
   BoltIcon,
   RectangleStackIcon,
@@ -88,27 +89,17 @@ export default function TopNav() {
           overflow: 'hidden',
           cursor: 'pointer',
         }}>
-          <div style={{ width: '36px', height: '36px', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <svg viewBox="0 0 32 32" fill="none" style={{ width: '100%', height: '100%' }}>
-              <rect x="9" y="5" width="14" height="10" rx="2.5" fill="#241812" />
-              <circle cx="13.5" cy="10" r="1.3" fill="#F6F1EA" />
-              <circle cx="18.5" cy="10" r="1.3" fill="#F6F1EA" />
-              <rect x="14.5" y="1.5" width="3" height="3.5" rx="1" fill="#241812" />
-              <rect x="6" y="17" width="20" height="11" rx="3.5" fill="#241812" />
-              <rect x="2" y="18.5" width="3" height="7" rx="1.5" fill="#241812" />
-              <rect x="27" y="18.5" width="3" height="7" rx="1.5" fill="#241812" />
-              <circle cx="16" cy="22.5" r="1.5" fill="#EB5E3D" />
-            </svg>
-          </div>
+          <LogoMark size={36} />
           <span style={{
-            fontSize: '18px',
-            fontWeight: '800',
+            fontFamily: 'var(--font-heading)',
+            fontSize: '19px',
+            fontWeight: '700',
             color: '#241812',
-            letterSpacing: '-0.5px',
+            letterSpacing: '-0.035em',
             whiteSpace: 'nowrap',
             opacity: open ? 1 : 0,
             transition: 'opacity 0.18s ease',
-          }}>autoflow</span>
+          }}>AutoFlow</span>
         </div>
       </Link>
 
@@ -174,7 +165,7 @@ export default function TopNav() {
               <div style={{ fontSize: '12px', fontWeight: '700', color: '#241812', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
                 {user?.name || 'Workspace User'}
               </div>
-              <div style={{ fontSize: '10px', color: '#736357', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
+              <div style={{ fontSize: '11px', color: '#736357', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
                 {user?.email || 'user@autoflow.com'}
               </div>
             </div>

@@ -1,254 +1,172 @@
 "use client"
-import { useEffect, useState } from 'react'
-import { useRouter, usePathname } from 'next/navigation'
-import { useAuthStore } from '../../stores/authStore'
-import TopNav from '../../components/TopNav'
-import ProfileSettings from '../../components/ProfileSettings'
-import MobileBottomNav from '../../components/MobileBottomNav'
+
+import { useState } from "react"
+import { useRouter } from "next/navigation"
 import {
-  BoltIcon,
-  RectangleStackIcon,
-  DocumentDuplicateIcon,
-  PlayCircleIcon,
-  Cog6ToothIcon,
-} from '@heroicons/react/24/outline'
+  CircleStackIcon,
+  ClockIcon,
+  DocumentChartBarIcon,
+  DocumentMagnifyingGlassIcon,
+  EnvelopeIcon,
+  GlobeAltIcon,
+  LinkIcon,
+  LockClosedIcon,
+  PuzzlePieceIcon,
+  TableCellsIcon,
+} from "@heroicons/react/24/outline"
+import AppShell, { PageBody, PageHeader, useNotify } from "../../components/shell/AppShell"
+import Hero, { HeroText, Meter } from "../../components/shell/Hero"
+import { Empty, SearchBox, Segmented, Toolbar } from "../../components/shell/Toolbar"
+import { secondary } from "../../components/shell/ui"
+import ServiceCard, { serviceState } from "../../components/settings/ServiceCard"
+import ServiceDialog from "../../components/settings/ServiceDialog"
+import { SERVICES } from "../../components/settings/services"
+import { useApiKeys } from "../../components/settings/useApiKeys"
+import { useConnectGoogle } from "../../components/settings/useConnectGoogle"
 
-const GLOBAL_CSS = `
-  *, *::before, *::after { box-sizing: border-box; }
-  body { font-family: var(--font-space-grotesk, system-ui, sans-serif); background: #F6F1EA; margin: 0; -webkit-font-smoothing: antialiased; }
-  ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: #E5DCD0; border-radius: 8px; }
-  .int-card { transition: all 0.15s ease; }
-  .int-card:hover { background: #EDE6DC !important; border-color: #EB5E3D !important; transform: translateY(-2px); }
-  .config-btn { transition: all 0.15s ease; }
-  .config-btn:hover { background: #EB5E3D !important; color: #FFFFFF !important; border-color: #EB5E3D !important; }
-`
+const FILTERS = ["All", "Google", "AI models", "Messaging", "Data", "Social", "Built in"]
+const GROUP = { ai: "AI models", messaging: "Messaging", data: "Data", social: "Social" }
 
-const INTEGRATIONS = [
-  {
-    id: 'groq',
-    name: 'Groq / AI Models',
-    desc: 'Powers all AI nodes — GPT, Llama, Gemini, Claude, Mistral — via the Groq inference engine.',
-    icon: '🤖',
-    color: '#DDA449',
-    category: 'AI',
-    docsUrl: 'https://console.groq.com/',
-    settingsTab: 'api',
-  },
-  {
-    id: 'google_sheets',
-    name: 'Google Sheets',
-    desc: 'Read and write spreadsheet data directly from your automation workflows.',
-    icon: '📊',
-    color: '#2EA38D',
-    category: 'Data',
-    docsUrl: 'https://developers.google.com/sheets',
-    settingsTab: 'api',
-  },
-  {
-    id: 'google_drive',
-    name: 'Google Drive',
-    desc: 'Upload, download, and manage files in Google Drive from your workflows.',
-    icon: '📁',
-    color: '#DDA449',
-    category: 'Data',
-    docsUrl: 'https://developers.google.com/drive',
-    settingsTab: 'api',
-  },
-  {
-    id: 'gmail',
-    name: 'Gmail / SMTP',
-    desc: 'Send automated emails using Gmail or any SMTP-compatible provider.',
-    icon: '📧',
-    color: '#5B9EB5',
-    category: 'Communication',
-    docsUrl: 'https://support.google.com/mail/answer/185833',
-    settingsTab: 'api',
-  },
-  {
-    id: 'discord',
-    name: 'Discord',
-    desc: 'Post messages and alerts to Discord channels via webhook or bot token.',
-    icon: '💬',
-    color: '#5B9EB5',
-    category: 'Communication',
-    docsUrl: 'https://discord.com/developers/docs',
-    settingsTab: 'api',
-  },
-  {
-    id: 'whatsapp',
-    name: 'WhatsApp Cloud API',
-    desc: 'Send WhatsApp messages directly through Meta WhatsApp Cloud API.',
-    icon: '📱',
-    color: '#2EA38D',
-    category: 'Communication',
-    docsUrl: 'https://developers.facebook.com/docs/whatsapp/cloud-api',
-    settingsTab: 'api',
-  },
-  {
-    id: 'stability',
-    name: 'Stability AI',
-    desc: 'Generate high-quality images using Stability AI\'s image generation API.',
-    icon: '🎨',
-    color: '#EB5E3D',
-    category: 'AI',
-    docsUrl: 'https://stability.ai/docs',
-    settingsTab: 'api',
-  },
-  {
-    id: 'webhook',
-    name: 'Webhooks',
-    desc: 'Trigger workflows from external services using inbound webhook endpoints.',
-    icon: '🪝',
-    color: '#EB5E3D',
-    category: 'Automation',
-    docsUrl: '#',
-    settingsTab: 'api',
-  },
+// These three share the one Google sign-in
+const GOOGLE = [
+  { id: "gmail", name: "Gmail", colour: "#D14B32", icon: EnvelopeIcon, about: "Send email, and start workflows when mail arrives." },
+  { id: "sheets", name: "Google Sheets", colour: "#188038", icon: TableCellsIcon, about: "Read rows from your spreadsheets and write results back." },
+  { id: "drive", name: "Google Drive", colour: "#B7791F", icon: CircleStackIcon, about: "Save the files your workflows create." },
 ]
 
-const CATEGORIES = ['All', 'AI', 'Communication', 'Data', 'Automation']
-
-const MOBILE_NAV_ITEMS = [
-  { href: '/', label: 'Flow', icon: BoltIcon },
-  { href: '/workflows', label: 'Workflows', icon: RectangleStackIcon },
-  { href: '/templates', label: 'Templates', icon: DocumentDuplicateIcon },
-  { href: '/runs', label: 'Runs', icon: PlayCircleIcon },
-  { href: '/settings', label: 'Settings', icon: Cog6ToothIcon },
+// Steps that need no key at all
+const BUILT_IN = [
+  { id: "webhook", name: "Webhooks", colour: "#1F8A70", icon: LinkIcon, about: "Start a workflow when another service calls its address." },
+  { id: "schedule", name: "Schedule", colour: "#7C5CD6", icon: ClockIcon, about: "Run a workflow every day, every week or on your own timetable." },
+  { id: "api", name: "API requests", colour: "#3B7A8C", icon: GlobeAltIcon, about: "Call any web address from inside a workflow." },
+  { id: "documents", name: "Document parser", colour: "#8A5A0B", icon: DocumentMagnifyingGlassIcon, about: "Pull the text out of PDF, Word, Excel and text files." },
+  { id: "reports", name: "Reports", colour: "#9B5A53", icon: DocumentChartBarIcon, about: "Turn a workflow's results into a report file." },
 ]
 
 export default function IntegrationsPage() {
+  return (
+    <AppShell>
+      <Integrations />
+    </AppShell>
+  )
+}
+
+function Integrations() {
   const router = useRouter()
-  const pathname = usePathname()
-  const { isAuthenticated, loading, checkAuth } = useAuthStore()
-  const [filter, setFilter] = useState('All')
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [isMobile, setIsMobile] = useState(false)
+  const notify = useNotify()
+  const keys = useApiKeys()
+  const { connect, connecting } = useConnectGoogle(notify)
+  const [filter, setFilter] = useState("All")
+  const [query, setQuery] = useState("")
+  const [editing, setEditing] = useState(null)
 
-  useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth <= 900)
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
+  const ready = keys.status === "ready"
+  const pending = keys.status === "loading" ? "…" : "–"
+  const unknown = { tone: "muted", status: keys.status === "loading" ? "Checking…" : "Status unavailable" }
 
-  useEffect(() => { checkAuth() }, [checkAuth])
-  useEffect(() => {
-    if (!loading && isAuthenticated === false) router.push('/homepage')
-  }, [loading, isAuthenticated, router])
+  const googleState = !ready
+    ? { ...unknown, action: "Connect" }
+    : keys.google
+      ? { tone: "good", status: "Connected", action: "Reconnect" }
+      : { tone: "muted", status: "Not connected", action: "Connect" }
 
-  const filtered = filter === 'All' ? INTEGRATIONS : INTEGRATIONS.filter(i => i.category === filter)
+  const items = [
+    ...GOOGLE.map((service) => ({
+      service,
+      group: "Google",
+      ...googleState,
+      busy: connecting,
+      onClick: connect,
+    })),
+    ...SERVICES.filter((service) => !service.unused).map((service) => {
+      const state = ready ? serviceState(keys.progress(service)) : { ...unknown, action: "Connect" }
+      return {
+        service,
+        group: GROUP[service.category],
+        ...state,
+        // Wait until we know what is saved before offering to change it
+        busy: !ready,
+        onClick: () => setEditing(service),
+      }
+    }),
+    ...BUILT_IN.map((service) => ({
+      service,
+      group: "Built in",
+      tone: "good",
+      status: "Ready",
+      action: "Open editor",
+      onClick: () => router.push("/"),
+    })),
+  ]
 
-  if (loading || !isAuthenticated) return null
+  const search = query.trim().toLowerCase()
+  const shown = items.filter(
+    ({ service, group }) =>
+      (filter === "All" || group === filter) && `${service.name} ${service.about}`.toLowerCase().includes(search),
+  )
+
+  const save = async (values) => {
+    const result = await keys.save(values)
+    if (result.success) {
+      notify(`${editing.name} saved`)
+      setEditing(null)
+    }
+    return result
+  }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'row', height: isMobile ? '100dvh' : '100vh', background: '#F6F1EA', fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)", overflow: 'hidden' }}>
-      <style jsx global>{GLOBAL_CSS}</style>
-      {!isMobile && <TopNav />}
+    <PageBody>
+      <PageHeader title="Integrations" description="Connect the apps your workflows use." />
 
-      <div style={{ flex: 1, overflow: 'auto', padding: isMobile ? '18px 14px 96px' : '32px 40px' }}>
-        {/* Header */}
-        <div style={{ marginBottom: isMobile ? '18px' : '28px' }}>
-          <h1 style={{ fontSize: isMobile ? '22px' : '26px', fontWeight: '800', color: '#241812', margin: 0, letterSpacing: '-0.02em' }}>Integrations</h1>
-          <p style={{ fontSize: '13px', color: '#736357', margin: '4px 0 0', fontWeight: '500' }}>
-            Connect external services and manage API credentials in Settings → API Keys
-          </p>
+      <Hero
+        label="Connection overview"
+        figures={[
+          { label: "Google", value: ready ? (keys.google ? "Linked" : "Not yet") : pending, bar: <Meter share={ready && keys.google ? 1 : 0} />, onClick: () => setFilter("Google") },
+          { label: "Services", value: ready ? `${keys.connected} of ${keys.available}` : pending, bar: <Meter share={ready ? keys.connected / keys.available : 0} />, onClick: () => setFilter("All") },
+          { label: "Built in", value: BUILT_IN.length, bar: <Meter share={1} colour="#EB5E3D" />, onClick: () => setFilter("Built in") },
+        ]}
+      >
+        <HeroText title="Your connections" text="Connect a service once, then use it in any workflow.">
+          <span className="flex items-center gap-2 rounded-lg bg-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-[#E5D9CC]">
+            <LockClosedIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
+            Keys are encrypted before they are stored
+          </span>
+        </HeroText>
+      </Hero>
+
+      <Toolbar>
+        <Segmented label="Filter by type" options={FILTERS} value={filter} onChange={setFilter} />
+        <SearchBox label="Search integrations" value={query} onChange={setQuery} />
+      </Toolbar>
+
+      {keys.status === "error" && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F0C4BC] bg-[#FDF1EF] px-4 py-3 text-[13px] font-medium text-[#9F2A16]">
+          Your connection status could not be loaded.
+          <button type="button" onClick={keys.retry} className={secondary}>Try again</button>
         </div>
+      )}
 
-        {/* Category pills */}
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '24px', flexWrap: 'wrap' }}>
-          {CATEGORIES.map(cat => (
-            <button
-              key={cat}
-              onClick={() => setFilter(cat)}
-              style={{
-                padding: '6px 16px', borderRadius: '20px',
-                border: '1px solid #E5DCD0',
-                background: filter === cat ? '#EB5E3D' : '#EDE6DC',
-                color: filter === cat ? '#FFFFFF' : '#241812',
-                fontSize: '12.5px', fontWeight: '700', cursor: 'pointer',
-                fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)", transition: 'all 0.15s ease',
-              }}
-            >
-              {cat}
-            </button>
+      {shown.length > 0 ? (
+        <ul className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+          {shown.map(({ service, group, ...card }) => (
+            <ServiceCard key={service.id} service={service} tag={group} {...card} />
           ))}
-        </div>
+        </ul>
+      ) : (
+        <Empty icon={PuzzlePieceIcon} title="No integration matches that" text="Try another word, or show everything again.">
+          <button type="button" onClick={() => { setQuery(""); setFilter("All") }} className={secondary}>Show all</button>
+        </Empty>
+      )}
 
-        {/* Integration grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(290px, 1fr))', gap: '16px' }}>
-          {filtered.map(integration => (
-            <div
-              key={integration.id}
-              className="int-card"
-              style={{
-                background: '#FFFFFF',
-                border: '1px solid #E5DCD0',
-                borderRadius: '16px', padding: isMobile ? '16px' : '22px',
-                boxShadow: '0 4px 16px rgba(36,24,18,0.04)',
-              }}
-            >
-              {/* Icon + name row */}
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', marginBottom: '14px' }}>
-                <div style={{
-                  width: '42px', height: '42px', flexShrink: 0, borderRadius: '12px',
-                  background: '#EDE6DC',
-                  border: '1px solid #E5DCD0',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: '20px',
-                }}>
-                  {integration.icon}
-                </div>
-                <div>
-                  <div style={{ fontSize: '15px', fontWeight: '700', color: '#241812', marginBottom: '4px' }}>{integration.name}</div>
-                  <span style={{
-                    fontSize: '10.5px', fontWeight: '700', padding: '2px 8px', borderRadius: '10px',
-                    background: '#EDE6DC', color: '#736357', border: '1px solid #E5DCD0',
-                  }}>
-                    {integration.category}
-                  </span>
-                </div>
-              </div>
-
-              <p style={{ fontSize: '12.5px', color: '#736357', lineHeight: '1.55', margin: '0 0 18px', fontWeight: '500' }}>
-                {integration.desc}
-              </p>
-
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <button
-                  className="config-btn"
-                  onClick={() => setSettingsOpen(true)}
-                  style={{
-                    flex: 1, padding: '7px 0', borderRadius: '10px',
-                    border: '1px solid #E5DCD0',
-                    background: '#EDE6DC', color: '#241812',
-                    fontSize: '12.5px', fontWeight: '700', cursor: 'pointer',
-                    fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)",
-                  }}
-                >
-                  Configure Key →
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {isMobile && (
-          <MobileBottomNav
-            items={MOBILE_NAV_ITEMS}
-            pathname={pathname}
-            onNavigate={(href) => router.push(href)}
-            isLight={true}
-          />
-        )}
-      </div>
-
-      {/* Reuse ProfileSettings modal at API Keys tab */}
-      <ProfileSettings
-        isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        activeTab="api"
-      />
-    </div>
+      {editing && (
+        <ServiceDialog
+          key={editing.id}
+          service={editing}
+          isSaved={keys.isSaved}
+          onSave={save}
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </PageBody>
   )
 }

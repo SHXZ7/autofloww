@@ -1,11 +1,23 @@
-import { Space_Grotesk } from "next/font/google";
+import { Inter, JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import Script from "next/script";
 import "./globals.css";
 
+// Headings and the wordmark
 const spaceGrotesk = Space_Grotesk({
   variable: "--font-space-grotesk",
   subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
+});
+
+// Interface and body text
+const inter = Inter({
+  variable: "--font-inter",
+  subsets: ["latin"],
+});
+
+// Code, data and step numbers
+const jetBrainsMono = JetBrains_Mono({
+  variable: "--font-jetbrains-mono",
+  subsets: ["latin"],
 });
 
 export const metadata = {
@@ -15,23 +27,26 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    // The font variables sit on <html> so that styles declared on :root can use them
+    <html
+      lang="en"
+      className={`light ${spaceGrotesk.variable} ${inter.variable} ${jetBrainsMono.variable}`}
+      suppressHydrationWarning
+    >
       <head>
         <script
           dangerouslySetInnerHTML={{
             __html: `(function(){
               try {
-                var t = localStorage.getItem('theme');
-                if (t === 'light') {
-                  document.documentElement.classList.add('light');
-                }
+                document.documentElement.classList.add('light');
+                localStorage.setItem('theme', 'light');
               } catch (e) {}
             })();`,
           }}
         />
       </head>
       <body
-        className={`${spaceGrotesk.variable} antialiased`}
+        className="antialiased"
         suppressHydrationWarning
       >
         {children}

@@ -1,254 +1,233 @@
 "use client"
-import { useEffect, useState } from 'react'
-import { useRouter, usePathname } from 'next/navigation'
-import { useAuthStore } from '../../stores/authStore'
-import { useFlowStore } from '../../stores/flowStore'
-import TopNav from '../../components/TopNav'
-import MobileBottomNav from '../../components/MobileBottomNav'
+
+import { useCallback, useEffect, useState } from "react"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
+  ArrowRightIcon,
+  ExclamationTriangleIcon,
   PlusIcon,
-  TrashIcon,
-  PencilSquareIcon,
-  ClockIcon,
-  CircleStackIcon,
-  BoltIcon,
   RectangleStackIcon,
-  DocumentDuplicateIcon,
-  PlayCircleIcon,
-  Cog6ToothIcon,
-} from '@heroicons/react/24/outline'
+  TrashIcon,
+} from "@heroicons/react/24/outline"
+import AppShell, { PageBody, PageHeader, useNotify } from "../../components/shell/AppShell"
+import Hero, { HeroText, Meter } from "../../components/shell/Hero"
+import FlowPreview from "../../components/shell/FlowPreview"
+import ConfirmDialog from "../../components/shell/ConfirmDialog"
+import { Empty, Loading, SearchBox, Segmented, Toolbar } from "../../components/shell/Toolbar"
+import { Pill, primary, secondary, surface } from "../../components/shell/ui"
+import { serverDate, shortDate } from "../../lib/dates"
+import { stepWarnings } from "../../lib/nodeTypes"
+import { useFlowStore } from "../../stores/flowStore"
 
-const GLOBAL_CSS = `
-  *, *::before, *::after { box-sizing: border-box; }
-  body { font-family: var(--font-space-grotesk, system-ui, sans-serif); background: #F6F1EA; margin: 0; -webkit-font-smoothing: antialiased; }
-  ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: #E5DCD0; border-radius: 8px; }
-  .wf-card { transition: all 0.15s ease; }
-  .wf-card:hover { background: #EDE6DC !important; border-color: #EB5E3D !important; transform: translateY(-2px); }
-  .wf-card:hover .wf-card-edit { opacity: 1 !important; }
-  .wf-card-edit { opacity: 0; transition: opacity 0.15s ease; }
-  .wf-del:hover { background: rgba(235,94,61,0.15) !important; color: #EB5E3D !important; }
-`
+const FILTERS = ["All", "Active", "Idle"]
 
-const MOBILE_NAV_ITEMS = [
-  { href: '/', label: 'Flow', icon: BoltIcon },
-  { href: '/workflows', label: 'Workflows', icon: RectangleStackIcon },
-  { href: '/templates', label: 'Templates', icon: DocumentDuplicateIcon },
-  { href: '/runs', label: 'Runs', icon: PlayCircleIcon },
-  { href: '/settings', label: 'Settings', icon: Cog6ToothIcon },
-]
+const isActive = (workflow) => workflow.status === "active" || Boolean(workflow.is_active)
+const changedAt = (workflow) => serverDate(workflow.updated_at || workflow.created_at)
 
 export default function WorkflowsPage() {
-  const router = useRouter()
-  const pathname = usePathname()
-  const { isAuthenticated, loading, checkAuth } = useAuthStore()
-  const { savedWorkflows, loadWorkflows, loadWorkflow, deleteWorkflow, newWorkflow } = useFlowStore()
-  const [search, setSearch] = useState('')
-  const [deleting, setDeleting] = useState(null)
-  const [isMobile, setIsMobile] = useState(false)
-
-  useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth <= 900)
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
-
-  useEffect(() => { checkAuth() }, [checkAuth])
-  useEffect(() => {
-    if (!loading && isAuthenticated === false) router.push('/homepage')
-  }, [loading, isAuthenticated, router])
-
-  useEffect(() => {
-    if (isAuthenticated) loadWorkflows()
-  }, [isAuthenticated, loadWorkflows])
-
-  const handleOpen = async (id) => {
-    await loadWorkflow(id)
-    router.push('/')
-  }
-
-  const handleNew = () => {
-    newWorkflow()
-    router.push('/')
-  }
-
-  const handleDelete = async (e, id) => {
-    e.stopPropagation()
-    if (!confirm('Delete this workflow?')) return
-    setDeleting(id)
-    await deleteWorkflow(id)
-    await loadWorkflows()
-    setDeleting(null)
-  }
-
-  const filtered = (savedWorkflows || []).filter(w =>
-    w.name?.toLowerCase().includes(search.toLowerCase())
+  return (
+    <AppShell>
+      <Workflows />
+    </AppShell>
   )
+}
 
-  if (loading || !isAuthenticated) return null
+function Workflows() {
+  const router = useRouter()
+  const notify = useNotify()
+  const savedWorkflows = useFlowStore((state) => state.savedWorkflows)
+  const loadWorkflows = useFlowStore((state) => state.loadWorkflows)
+  const loadWorkflow = useFlowStore((state) => state.loadWorkflow)
+  const deleteWorkflow = useFlowStore((state) => state.deleteWorkflow)
+  const newWorkflow = useFlowStore((state) => state.newWorkflow)
+  const [load, setLoad] = useState("loading") // "loading" | "ready" | "error"
+  const [filter, setFilter] = useState("All")
+  const [query, setQuery] = useState("")
+  const [removing, setRemoving] = useState(null)
+
+  const refresh = useCallback(
+    () => loadWorkflows().then((result) => setLoad(result?.success ? "ready" : "error")),
+    [loadWorkflows],
+  )
+  useEffect(() => { refresh() }, [refresh])
+
+  const open = async (id) => {
+    const result = await loadWorkflow(id)
+    if (result.success) router.push("/")
+    else notify(result.error || "Could not open the workflow", "error")
+  }
+
+  const create = () => {
+    newWorkflow()
+    router.push("/")
+  }
+
+  const remove = async () => {
+    const result = await deleteWorkflow(removing._id)
+    setRemoving(null)
+    if (result.success) notify("Workflow deleted")
+    else notify(result.error || "Could not delete the workflow", "error")
+  }
+
+  const workflows = [...(savedWorkflows || [])].sort((a, b) => (changedAt(b) || 0) - (changedAt(a) || 0))
+  const ready = load === "ready"
+  const active = workflows.filter(isActive).length
+  const steps = workflows.reduce((total, workflow) => total + (workflow.nodes?.length || 0), 0)
+  const latest = ready ? workflows[0] : null
+  const search = query.trim().toLowerCase()
+  const shown = workflows.filter(
+    (workflow) =>
+      (filter === "All" || isActive(workflow) === (filter === "Active")) &&
+      (workflow.name || "").toLowerCase().includes(search),
+  )
+  const pending = load === "loading" ? "…" : "–"
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'row', height: isMobile ? '100dvh' : '100vh', background: '#F6F1EA', fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)", overflow: 'hidden' }}>
-      <style jsx global>{GLOBAL_CSS}</style>
-      {!isMobile && <TopNav />}
+    <PageBody>
+      <PageHeader title="Workflows" description="Everything you have saved, newest first.">
+        <button type="button" onClick={create} className={`${primary} !py-2.5`}>
+          <PlusIcon aria-hidden="true" className="h-4 w-4 stroke-[2.5]" />
+          New workflow
+        </button>
+      </PageHeader>
 
-      <div style={{ flex: 1, overflow: 'auto', padding: isMobile ? '18px 14px 96px' : '32px 40px' }}>
-        {/* Header row */}
-        <div style={{
-          display: 'flex',
-          alignItems: isMobile ? 'flex-start' : 'center',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexDirection: isMobile ? 'column' : 'row',
-          marginBottom: isMobile ? '18px' : '28px',
-        }}>
-          <div>
-            <h1 style={{ fontSize: isMobile ? '22px' : '26px', fontWeight: '800', color: '#241812', margin: 0, letterSpacing: '-0.02em' }}>Workflows</h1>
-            <p style={{ fontSize: '13px', color: '#736357', margin: '4px 0 0', fontWeight: '500' }}>
-              {savedWorkflows.length} saved workflow{savedWorkflows.length !== 1 ? 's' : ''}
-            </p>
-          </div>
+      <Hero
+        label="Workflow overview"
+        figures={[
+          { label: "Saved", value: ready ? workflows.length : pending, bar: <Meter share={ready && workflows.length ? 1 : 0} colour="#EB5E3D" />, onClick: () => setFilter("All") },
+          { label: "Active", value: ready ? active : pending, bar: <Meter share={ready && workflows.length ? active / workflows.length : 0} />, onClick: () => setFilter("Active") },
+          { label: "Steps", value: ready ? steps : pending, bar: <Meter share={ready && steps ? 1 : 0} colour="#E8B45C" /> },
+        ]}
+      >
+        {latest ? (
+          <HeroText title={latest.name || "Unnamed workflow"} text={`Last changed ${shortDate(changedAt(latest))}. Pick up where you left off.`}>
+            <button type="button" onClick={() => open(latest._id)} className={primary}>
+              Continue editing
+              <ArrowRightIcon aria-hidden="true" className="h-4 w-4" />
+            </button>
+          </HeroText>
+        ) : (
+          <HeroText title="Your automations" text="Active workflows are waiting on a schedule, a webhook or new email." />
+        )}
+      </Hero>
+
+      {load === "loading" && <div className="mt-5"><Loading>Loading your workflows…</Loading></div>}
+
+      {load === "error" && (
+        <div className="mt-5">
+          <Empty alert icon={ExclamationTriangleIcon} title="Your workflows could not be loaded" text="Check your connection and try again.">
+            <button type="button" onClick={() => { setLoad("loading"); refresh() }} className={secondary}>Try again</button>
+          </Empty>
+        </div>
+      )}
+
+      {ready && workflows.length === 0 && (
+        <div className="mt-5">
+          <Empty icon={RectangleStackIcon} title="No workflows yet" text="Start with an empty canvas, or begin from a template and change it.">
+            <button type="button" onClick={create} className={primary}>
+              <PlusIcon aria-hidden="true" className="h-4 w-4 stroke-[2.5]" />
+              New workflow
+            </button>
+            <Link href="/templates" className={secondary}>Browse templates</Link>
+          </Empty>
+        </div>
+      )}
+
+      {ready && workflows.length > 0 && (
+        <>
+          <Toolbar>
+            <Segmented label="Filter by status" options={FILTERS} value={filter} onChange={setFilter} />
+            <SearchBox label="Search workflows" value={query} onChange={setQuery} />
+          </Toolbar>
+
+          {shown.length === 0 ? (
+            <Empty icon={RectangleStackIcon} title="No workflow matches that" text="Try another word, or show everything again.">
+              <button type="button" onClick={() => { setQuery(""); setFilter("All") }} className={secondary}>Show all</button>
+            </Empty>
+          ) : (
+            <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {shown.map((workflow) => (
+                <WorkflowCard
+                  key={workflow._id}
+                  workflow={workflow}
+                  onOpen={() => open(workflow._id)}
+                  onDelete={() => setRemoving(workflow)}
+                />
+              ))}
+              <li>
+                <button
+                  type="button"
+                  onClick={create}
+                  className="flex h-full min-h-[180px] w-full cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-[#D9CCBD] text-sm font-semibold text-[#736357] transition-colors hover:border-[#EB5E3D] hover:bg-white hover:text-[#241812]"
+                >
+                  <span aria-hidden="true" className="flex h-11 w-11 items-center justify-center rounded-xl bg-white text-[#EB5E3D] shadow-sm">
+                    <PlusIcon className="h-5 w-5 stroke-[2.5]" />
+                  </span>
+                  New workflow
+                </button>
+              </li>
+            </ul>
+          )}
+        </>
+      )}
+
+      {removing && (
+        <ConfirmDialog
+          title={`Delete "${removing.name || "Unnamed workflow"}"?`}
+          text="The workflow and its schedules are removed. This cannot be undone."
+          action="Delete workflow"
+          onConfirm={remove}
+          onClose={() => setRemoving(null)}
+        />
+      )}
+    </PageBody>
+  )
+}
+
+function WorkflowCard({ workflow, onOpen, onDelete }) {
+  const count = workflow.nodes?.length || 0
+  const name = workflow.name || "Unnamed workflow"
+  const warnings = stepWarnings(workflow.nodes)
+
+  return (
+    <li className={`group relative flex flex-col overflow-hidden transition-all hover:-translate-y-0.5 hover:border-[#CDBBA6] ${surface}`}>
+      <FlowPreview nodes={workflow.nodes} />
+      <div className="flex flex-1 flex-col p-4">
+        <div className="flex items-start justify-between gap-3">
+          <h2 className="min-w-0 text-[15px] font-bold leading-snug text-[#241812]">
+            {/* Stretched over the whole card, so clicking anywhere opens it */}
+            <button type="button" onClick={onOpen} className="cursor-pointer break-words text-left after:absolute after:inset-0">
+              {name}
+            </button>
+          </h2>
+          <Pill tone={isActive(workflow) ? "good" : "muted"}>{isActive(workflow) ? "Active" : "Idle"}</Pill>
+        </div>
+        <p className="mt-1.5 text-xs font-medium text-[#8A7C72]">
+          {count} {count === 1 ? "step" : "steps"} · Changed {shortDate(changedAt(workflow))}
+        </p>
+        {warnings.map((warning) => (
+          <p key={warning} className="mt-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#8A5A0B]">
+            <ExclamationTriangleIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {warning}
+          </p>
+        ))}
+        <div className="mt-auto flex items-center justify-between pt-4">
+          <span aria-hidden="true" className="flex items-center gap-1.5 text-[13px] font-semibold text-[#C2441F]">
+            Open
+            <ArrowRightIcon className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+          </span>
           <button
-            onClick={handleNew}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '6px',
-              padding: isMobile ? '10px 14px' : '9px 18px', borderRadius: '12px', border: 'none', cursor: 'pointer',
-              background: '#EB5E3D',
-              color: 'white', fontSize: isMobile ? '12.5px' : '13.5px', fontWeight: '700',
-              boxShadow: '0 4px 14px rgba(235,94,61,0.25)',
-              transition: 'all 0.15s ease',
-              fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)",
-            }}
-            onMouseEnter={e => e.currentTarget.style.background = '#D94F2F'}
-            onMouseLeave={e => e.currentTarget.style.background = '#EB5E3D'}
+            type="button"
+            onClick={onDelete}
+            aria-label={`Delete ${name}`}
+            title="Delete"
+            className="relative z-10 cursor-pointer rounded-lg border border-transparent p-2 text-[#8A7C72] transition-colors hover:border-[#F0C4BC] hover:bg-[#FDF1EF] hover:text-[#C2441F]"
           >
-            <PlusIcon style={{ width: '16px', height: '16px', strokeWidth: 2.5 }} />
-            New Workflow
+            <TrashIcon className="h-4 w-4" />
           </button>
         </div>
-
-        {/* Search */}
-        <input
-          type="text"
-          placeholder="Search workflows…"
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          style={{
-            width: '100%', maxWidth: isMobile ? '100%' : '380px',
-            background: '#FFFFFF',
-            border: '1px solid #E5DCD0',
-            borderRadius: '12px', padding: '10px 14px',
-            color: '#241812', fontSize: '13px', outline: 'none',
-            marginBottom: isMobile ? '16px' : '24px', fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)",
-            boxShadow: '0 2px 8px rgba(36,24,18,0.03)',
-            transition: 'border-color 0.15s ease',
-          }}
-          onFocus={e => e.currentTarget.style.borderColor = '#EB5E3D'}
-          onBlur={e => e.currentTarget.style.borderColor = '#E5DCD0'}
-        />
-
-        {/* Grid */}
-        {filtered.length === 0 ? (
-          <div style={{ textAlign: 'center', padding: isMobile ? '48px 16px' : '80px 24px', background: '#FFFFFF', borderRadius: '16px', border: '1px solid #E5DCD0', maxWidth: '600px', margin: '0 auto' }}>
-            <div style={{ width: '48px', height: '48px', borderRadius: '14px', background: '#EDE6DC', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px', color: '#EB5E3D', fontSize: '20px' }}>⚡</div>
-            <div style={{ color: '#241812', fontSize: '16px', fontWeight: '700', marginBottom: '6px' }}>
-              {search ? 'No workflows match your search' : 'No workflows yet'}
-            </div>
-            <div style={{ color: '#736357', fontSize: '13px', marginBottom: '20px' }}>
-              {search ? 'Try a different search keyword' : 'Create your first automation workflow to get started'}
-            </div>
-            {!search && (
-              <button onClick={handleNew} style={{
-                padding: '9px 20px', borderRadius: '10px', border: '1px solid #E5DCD0',
-                background: '#EDE6DC', color: '#241812', fontSize: '13px', fontWeight: '700', cursor: 'pointer',
-                transition: 'all 0.15s ease',
-              }}
-              onMouseEnter={e => { e.currentTarget.style.background = '#E5DCD0'; e.currentTarget.style.color = '#EB5E3D' }}
-              onMouseLeave={e => { e.currentTarget.style.background = '#EDE6DC'; e.currentTarget.style.color = '#241812' }}
-              >
-                + Create workflow
-              </button>
-            )}
-          </div>
-        ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(290px, 1fr))', gap: '16px' }}>
-            {filtered.map(w => (
-              <div
-                key={w._id}
-                className="wf-card"
-                onClick={() => handleOpen(w._id)}
-                style={{
-                  background: '#FFFFFF',
-                  border: '1px solid #E5DCD0',
-                  borderRadius: '16px', padding: isMobile ? '16px' : '20px',
-                  cursor: 'pointer',
-                  position: 'relative',
-                  boxShadow: '0 4px 16px rgba(36,24,18,0.04)',
-                }}
-              >
-                {/* Icon */}
-                <div style={{
-                  width: '38px', height: '38px', borderRadius: '10px', marginBottom: '14px',
-                  background: '#EDE6DC',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                }}>
-                  <CircleStackIcon style={{ width: '20px', height: '20px', color: '#EB5E3D' }} />
-                </div>
-                <div style={{ fontSize: '15px', fontWeight: '700', color: '#241812', marginBottom: '8px', paddingRight: '32px' }}>
-                  {w.name}
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <span style={{ fontSize: '12px', color: '#736357', display: 'flex', alignItems: 'center', gap: '5px', fontWeight: '500' }}>
-                    <CircleStackIcon style={{ width: '12px', height: '12px', color: '#EB5E3D' }} />
-                    {w.nodes?.length || 0} node{w.nodes?.length !== 1 ? 's' : ''}
-                  </span>
-                  <span style={{ fontSize: '12px', color: '#736357', display: 'flex', alignItems: 'center', gap: '5px', fontWeight: '500' }}>
-                    <ClockIcon style={{ width: '12px', height: '12px', color: '#736357' }} />
-                    {new Date(w.updated_at).toLocaleDateString()}
-                  </span>
-                </div>
-                {/* Action buttons */}
-                <div style={{ position: 'absolute', top: '16px', right: '14px', display: 'flex', gap: '6px' }}>
-                  <button
-                    className="wf-card-edit"
-                    onClick={e => { e.stopPropagation(); handleOpen(w._id) }}
-                    style={{
-                      padding: '5px 7px', borderRadius: '6px', border: '1px solid #E5DCD0', cursor: 'pointer',
-                      background: '#EDE6DC', color: '#241812',
-                    }}
-                    title="Edit"
-                  >
-                    <PencilSquareIcon style={{ width: '13px', height: '13px' }} />
-                  </button>
-                  <button
-                    className="wf-del"
-                    onClick={e => handleDelete(e, w._id)}
-                    disabled={deleting === w._id}
-                    style={{
-                      padding: '5px 7px', borderRadius: '6px', border: '1px solid #E5DCD0', cursor: 'pointer',
-                      background: '#EDE6DC', color: '#736357',
-                      transition: 'all 0.12s ease',
-                    }}
-                    title="Delete"
-                  >
-                    <TrashIcon style={{ width: '13px', height: '13px' }} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {isMobile && (
-          <MobileBottomNav
-            items={MOBILE_NAV_ITEMS}
-            pathname={pathname}
-            onNavigate={(href) => router.push(href)}
-            isLight={true}
-          />
-        )}
       </div>
-    </div>
+    </li>
   )
 }

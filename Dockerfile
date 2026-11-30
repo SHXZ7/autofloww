@@ -8,8 +8,7 @@ WORKDIR /code
 COPY . /code
 
 # Install dependencies
-RUN pip install --no-cache-dir -r backend/app/requirements.txt || \
-    pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
 
 # Expose port
 EXPOSE 7860

@@ -230,7 +230,11 @@ class UserAPIManager:
                 return os.getenv("GOOGLE_TOKEN_JSON") if self._allow_server_fallback() else None
 
             api_keys = user.get("api_keys", {})
-            encrypted_token_json = api_keys.get("google_token_json") or api_keys.get("google")
+            encrypted_token_json = (
+                api_keys.get("google_token_json")
+                or api_keys.get("google")
+                or api_keys.get("gmail_token_json")
+            )
             if encrypted_token_json:
                 return decrypt_api_key(encrypted_token_json)
 

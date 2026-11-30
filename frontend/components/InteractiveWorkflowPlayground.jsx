@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useRef } from "react"
-import { motion, AnimatePresence } from "framer-motion"
+import { motion, AnimatePresence, useReducedMotion, useScroll, useTransform } from "framer-motion"
 import {
   PlayIcon,
   ArrowPathIcon,
@@ -39,13 +39,13 @@ const DEFAULT_PRESETS = {
     {
       id: "node_2",
       type: "ai",
-      title: "Claude 3.5 Sonnet",
-      app: "Anthropic",
+      title: "GPT-OSS 120B",
+      app: "Groq",
       icon: "ai",
       x: 340,
       y: 80,
       status: "idle",
-      config: { model: "claude-3-5-sonnet", temp: "0.7" },
+      config: { model: "openai/gpt-oss-120b" },
       color: "#EB5E3D",
     },
     {
@@ -89,8 +89,8 @@ const DEFAULT_PRESETS = {
     {
       id: "node_2",
       type: "ai",
-      title: "GPT-4o Vision & Text",
-      app: "OpenAI",
+      title: "GPT-OSS 20B",
+      app: "Groq",
       icon: "ai",
       x: 360,
       y: 130,
@@ -128,9 +128,9 @@ const DEFAULT_CONNECTIONS = {
 const AVAILABLE_NODE_TEMPLATES = [
   { type: "trigger", title: "Gmail Trigger", app: "Gmail", icon: "gmail", color: "#EB5E3D", config: { filter: "has:attachment" } },
   { type: "trigger", title: "Cron Schedule", app: "Schedule", icon: "clock", color: "#8A7C72", config: { cron: "0 9 * * *" } },
-  { type: "ai", title: "Gemini 1.5 Pro", app: "Google AI", icon: "ai", color: "#2EA38D", config: { task: "Structured Extraction" } },
-  { type: "ai", title: "Llama 3.3 70B", app: "Meta AI", icon: "ai", color: "#241812", config: { mode: "Reasoning & Summary" } },
-  { type: "action", title: "PostgreSQL DB", app: "Database", icon: "db", color: "#736357", config: { table: "audit_logs" } },
+  { type: "ai", title: "Qwen 3.8 27B", app: "Groq", icon: "ai", color: "#2EA38D", config: { task: "Structured Extraction" } },
+  { type: "ai", title: "Allam 2 7B", app: "Groq", icon: "ai", color: "#241812", config: { mode: "Reasoning & Summary" } },
+  { type: "action", title: "Notion Page", app: "Notion", icon: "db", color: "#736357", config: { database: "Leads" } },
   { type: "action", title: "Slack Message", app: "Slack", icon: "discord", color: "#5865F2", config: { target: "#operations" } },
 ]
 
@@ -146,6 +146,15 @@ export default function InteractiveWorkflowPlayground() {
   const [draggedNodeId, setDraggedNodeId] = useState(null)
   const [mouseOffset, setMouseOffset] = useState({ x: 0, y: 0 })
   const canvasRef = useRef(null)
+
+  // Scroll-linked entrance. It has finished before the canvas is in reach, because dragging
+  // nodes needs the frame to be flat.
+  const frameRef = useRef(null)
+  const reducedMotion = useReducedMotion()
+  const { scrollYProgress } = useScroll({ target: frameRef, offset: ["start end", "start 30%"] })
+  const tilt = useTransform(scrollYProgress, [0, 1], [24, 0])
+  const grow = useTransform(scrollYProgress, [0, 1], [0.88, 1])
+  const flat = isFullscreen || reducedMotion
 
   // Switch presets
   const handleSelectPreset = (presetKey) => {
@@ -263,7 +272,7 @@ export default function InteractiveWorkflowPlayground() {
       setNodes((prev) =>
         prev.map((n) => (n.id === currentNode.id ? { ...n, status: "success" } : n))
       )
-      addLog(`✓ [Success 200 OK] ${currentNode.title} finished in ${Math.floor(Math.random() * 180 + 30)}ms`, "success")
+      addLog(`✓ [Success 200 OK] ${currentNode.title} finished (simulated)`, "success")
     }
 
     addLog("✨ [Workflow Complete] All nodes dispatched successfully without errors.", "success")
@@ -289,26 +298,30 @@ export default function InteractiveWorkflowPlayground() {
   }
 
   return (
-    <section className={`py-16 sm:py-24 bg-[#F6F1EA] transition-all ${isFullscreen ? "fixed inset-0 z-50 p-4 sm:p-8 overflow-auto" : ""}`} style={{ backgroundColor: "#F6F1EA" }}>
-      <div className="max-w-[1560px] mx-auto px-4 sm:px-8 md:px-12">
-        
+    <section className={`relative py-24 sm:py-32 transition-all ${isFullscreen ? "fixed inset-0 z-[60] bg-[#0E0908] p-4 sm:p-8 overflow-auto" : ""}`}>
+      <div className="max-w-[1480px] mx-auto px-4 sm:px-8 md:px-12">
+
         {/* Section Heading */}
-        <div className="text-center max-w-3xl mx-auto mb-10 sm:mb-14">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#EDE6DC] border border-[#E5DCD0] text-xs font-semibold text-[#EB5E3D] mb-4 shadow-2xs">
+        <div className="text-center max-w-3xl mx-auto mb-12 sm:mb-16">
+          <p className="mb-4 inline-flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-[0.22em] text-[#EB5E3D]">
             <SparklesIcon className="w-4 h-4" />
-            LIVE INTERACTIVE PLAYGROUND
-          </div>
-          <h2 className="text-3xl sm:text-5xl font-bold text-[#241812] tracking-tight leading-[1.08] mb-4">
+            Live interactive playground
+          </p>
+          <h2 className="text-4xl sm:text-6xl font-bold text-[#F6F1EA] tracking-[-0.035em] leading-[1.04] mb-5">
             Try building a workflow right now
           </h2>
-          <p className="text-sm sm:text-base text-[#736357] leading-relaxed max-w-2xl mx-auto">
-            Drag nodes, click ports to wire triggers and AI models, or hit <strong>Run Simulation</strong> to watch real-time execution in action.
+          <p className="text-base sm:text-lg text-[#B9ABA0] leading-relaxed max-w-2xl mx-auto">
+            Drag nodes, click ports to wire triggers and AI models, or hit <strong className="text-[#F6F1EA]">Run Simulation</strong> to watch real-time execution in action.
           </p>
         </div>
 
-        {/* Playground Container Frame */}
-        <div className="bg-[#EDE6DC] rounded-[36px] sm:rounded-[44px] border border-[#E5DCD0] shadow-[0_12px_48px_rgba(36,24,18,0.06)] overflow-hidden flex flex-col">
-          
+        {/* Playground Container Frame: tips up into place as it scrolls into view */}
+        <div ref={frameRef}>
+        <motion.div
+          style={flat ? { rotateX: 0, scale: 1 } : { rotateX: tilt, scale: grow, transformPerspective: 1600, transformOrigin: "50% 0%" }}
+          className="text-[#241812] bg-[#EDE6DC] rounded-[28px] sm:rounded-[40px] border border-white/10 shadow-[0_30px_120px_-20px_rgba(235,94,61,0.45)] overflow-hidden flex flex-col"
+        >
+
           {/* Top Control Bar */}
           <div className="flex flex-wrap items-center justify-between gap-4 px-6 sm:px-8 py-4 bg-[#EDE6DC] border-b border-[#E5DCD0]">
             
@@ -347,7 +360,7 @@ export default function InteractiveWorkflowPlayground() {
 
                 {/* Dropdown Menu */}
                 <div className="absolute left-0 top-full mt-2 w-56 bg-white rounded-2xl p-2 border border-[#E5DCD0] shadow-xl z-30 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-all">
-                  <div className="text-[10px] font-bold text-[#8A7C72] px-2.5 py-1 uppercase tracking-wider">
+                  <div className="text-[11px] font-bold text-[#8A7C72] px-2.5 py-1 uppercase tracking-wider">
                     Add to Canvas
                   </div>
                   {AVAILABLE_NODE_TEMPLATES.map((tmpl) => (
@@ -459,7 +472,7 @@ export default function InteractiveWorkflowPlayground() {
             </svg>
 
             {/* Hint Notice */}
-            <div className="absolute top-4 left-6 z-20 pointer-events-none bg-[#EDE6DC]/80 backdrop-blur-xs px-3 py-1.5 rounded-full border border-[#E5DCD0] text-[11px] text-[#736357] font-medium">
+            <div className="absolute top-4 left-6 z-20 pointer-events-none bg-[#EDE6DC]/80 backdrop-blur-xs px-3 py-1.5 rounded-full border border-[#E5DCD0] text-[12px] text-[#736357] font-medium">
               💡 Drag nodes to move · Click right dot to wire · Click wires to disconnect
             </div>
 
@@ -514,10 +527,10 @@ export default function InteractiveWorkflowPlayground() {
                     <div className="flex items-center gap-2">
                       {renderAppIcon(node.icon)}
                       <div>
-                        <div className="text-xs font-bold text-[#241812] leading-tight truncate w-28">
+                        <div className="text-xs font-bold text-[#241812] leading-tight w-28">
                           {node.title}
                         </div>
-                        <div className="text-[10px] text-[#8A7C72]">{node.app}</div>
+                        <div className="text-[11px] text-[#8A7C72]">{node.app}</div>
                       </div>
                     </div>
 
@@ -531,7 +544,7 @@ export default function InteractiveWorkflowPlayground() {
                   </div>
 
                   {/* Node Status Indicator */}
-                  <div className="px-3 py-2 flex items-center justify-between text-[10px]">
+                  <div className="px-3 py-2 flex items-center justify-between text-[11px]">
                     <span className="font-mono text-[#8A7C72] truncate max-w-[120px]">
                       {Object.values(node.config)[0]}
                     </span>
@@ -564,7 +577,7 @@ export default function InteractiveWorkflowPlayground() {
                   Execution Stream Log
                 </span>
                 {isRunning && (
-                  <span className="text-[10px] font-mono text-[#2EA38D] bg-[#2EA38D]/20 px-2 py-0.5 rounded-full animate-pulse">
+                  <span className="text-[11px] font-mono text-[#2EA38D] bg-[#2EA38D]/20 px-2 py-0.5 rounded-full animate-pulse">
                     ACTIVE TELEMETRY
                   </span>
                 )}
@@ -585,7 +598,7 @@ export default function InteractiveWorkflowPlayground() {
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: "auto", opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
-                  className="mt-2.5 max-h-28 overflow-y-auto font-mono text-[11px] space-y-1 text-[#E0D7D0] pr-2 scrollbar-thin"
+                  className="mt-2.5 max-h-28 overflow-y-auto font-mono text-[12px] space-y-1 text-[#E0D7D0] pr-2 scrollbar-thin"
                 >
                   {executionLogs.length === 0 ? (
                     <div className="text-[#736357] py-1">
@@ -603,7 +616,7 @@ export default function InteractiveWorkflowPlayground() {
                             : "text-[#E0D7D0]"
                         }`}
                       >
-                        <span className="text-[#736357] text-[10px]">{log.time}</span>
+                        <span className="text-[#736357] text-[11px]">{log.time}</span>
                         <span>{log.text}</span>
                       </div>
                     ))
@@ -613,6 +626,7 @@ export default function InteractiveWorkflowPlayground() {
             </AnimatePresence>
           </div>
 
+        </motion.div>
         </div>
 
       </div>

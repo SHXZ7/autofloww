@@ -1,10 +1,50 @@
+import base64
 import json
 import os
+import re
 from typing import Any, Dict, Optional
 
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
+
+
+def _extract_body(payload: Dict[str, Any]) -> str:
+    """Extract plain text body from Gmail message payload."""
+    body_data = payload.get("body", {}).get("data")
+    if body_data:
+        try:
+            return base64.urlsafe_b64decode(body_data.encode("ASCII")).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+
+    parts = payload.get("parts", [])
+    for part in parts:
+        mime_type = part.get("mimeType", "")
+        if mime_type == "text/plain":
+            part_data = part.get("body", {}).get("data")
+            if part_data:
+                try:
+                    return base64.urlsafe_b64decode(part_data.encode("ASCII")).decode("utf-8", errors="replace")
+                except Exception:
+                    pass
+        elif mime_type.startswith("multipart/"):
+            nested = _extract_body(part)
+            if nested:
+                return nested
+
+    for part in parts:
+        if part.get("mimeType") == "text/html":
+            part_data = part.get("body", {}).get("data")
+            if part_data:
+                try:
+                    raw_html = base64.urlsafe_b64decode(part_data.encode("ASCII")).decode("utf-8", errors="replace")
+                    clean_text = re.sub(r"<[^>]+>", " ", raw_html)
+                    return re.sub(r"\s+", " ", clean_text).strip()
+                except Exception:
+                    pass
+
+    return ""
 
 
 def _load_credentials(token_json: Optional[str]) -> Optional[Credentials]:
@@ -56,7 +96,7 @@ async def fetch_latest_email_event(
     query: str = "",
     label: str = "INBOX",
 ) -> Optional[Dict[str, Any]]:
-    """Fetch latest Gmail message metadata that matches node filters."""
+    """Fetch latest Gmail message metadata and body that matches node filters."""
     creds = _load_credentials(token_json)
     if not creds:
         print("Gmail trigger: credentials unavailable")
@@ -85,8 +125,7 @@ async def fetch_latest_email_event(
         msg = service.users().messages().get(
             userId="me",
             id=msg_id,
-            format="metadata",
-            metadataHeaders=["Subject", "From", "Date"],
+            format="full",
         ).execute()
 
         payload = msg.get("payload", {})
@@ -96,6 +135,9 @@ async def fetch_latest_email_event(
         sender = _extract_header(headers, "From")
         date_header = _extract_header(headers, "Date")
         snippet = msg.get("snippet", "")
+        body = _extract_body(payload)
+        label_ids = msg.get("labelIds", [])
+        is_unread = "UNREAD" in label_ids
 
         return {
             "message_id": msg_id,
@@ -104,8 +146,11 @@ async def fetch_latest_email_event(
             "from": sender,
             "date": date_header,
             "snippet": snippet,
+            "body": body,
             "query": query,
             "label": label,
+            "labels": label_ids,
+            "is_unread": is_unread,
         }
     except Exception as e:
         print(f"Gmail trigger: fetch failed: {str(e)}")
@@ -118,13 +163,17 @@ def format_email_event(event: Dict[str, Any]) -> str:
 
     subject = event.get("subject", "(no subject)")
     sender = event.get("from", "unknown sender")
+    date_header = event.get("date", "")
+    body = event.get("body", "")
     snippet = event.get("snippet", "")
     message_id = event.get("message_id", "")
 
-    if snippet and len(snippet) > 240:
-        snippet = snippet[:240] + "..."
-
+    email_content = body.strip() if body and body.strip() else snippet
     return (
-        f"Gmail trigger fired. From: {sender}. Subject: {subject}. "
-        f"Snippet: {snippet}. Message ID: {message_id}"
+        f"Gmail trigger fired.\n"
+        f"From: {sender}\n"
+        f"Subject: {subject}\n"
+        f"Date: {date_header}\n"
+        f"Email Content:\n{email_content}\n"
+        f"Message ID: {message_id}"
     )

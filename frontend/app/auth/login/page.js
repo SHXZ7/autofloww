@@ -1,133 +1,32 @@
 "use client"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useAuthStore } from "../../../stores/authStore"
 import LoginForm from "../../../components/auth/LoginForm"
-import Link from "next/link"
-import { SparklesIcon, BoltIcon, LinkIcon, ArrowRightIcon } from "@heroicons/react/24/outline"
+import AuthShell, { AuthLoading } from "../../../components/auth/AuthShell"
 
 export default function LoginPage() {
   const router = useRouter()
-  const { isAuthenticated, loading } = useAuthStore()
+  const { isAuthenticated, checkAuth, clearError } = useAuthStore()
+  // Only the first sign-in check blanks the page. The store is also "loading" while the
+  // form is submitting, and swapping the form out then would wipe what was typed.
+  const [ready, setReady] = useState(false)
 
   useEffect(() => {
-    if (!loading && isAuthenticated) router.push("/")
-  }, [isAuthenticated, loading, router])
+    clearError()
+    checkAuth().finally(() => setReady(true))
+  }, [checkAuth, clearError])
 
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F6F1EA]">
-        <div className="text-center">
-          <div className="mx-auto mb-4 flex items-center justify-center">
-            <svg width="40" height="40" viewBox="0 0 32 32" fill="none">
-              <rect x="9" y="5" width="14" height="10" rx="2.5" fill="#241812" />
-              <circle cx="13.5" cy="10" r="1.3" fill="#F6F1EA" />
-              <circle cx="18.5" cy="10" r="1.3" fill="#F6F1EA" />
-              <rect x="14.5" y="1.5" width="3" height="3.5" rx="1" fill="#241812" />
-              <rect x="6" y="17" width="20" height="11" rx="3.5" fill="#241812" />
-              <circle cx="16" cy="22.5" r="1.5" fill="#EB5E3D" />
-            </svg>
-          </div>
-          <p className="text-sm font-semibold text-[#241812]">Loading AutoFlow...</p>
-        </div>
-      </div>
-    )
-  }
+  useEffect(() => {
+    if (ready && isAuthenticated) router.push("/")
+  }, [ready, isAuthenticated, router])
 
+  if (!ready) return <AuthLoading />
   if (isAuthenticated) return null
 
   return (
-    <div className="h-screen max-h-screen w-full flex flex-col lg:flex-row bg-[#F6F1EA] text-[#241812] selection:bg-[#EB5E3D]/20 selection:text-[#241812] overflow-hidden">
-      
-      {/* Left Column: Visual Brand Showcase (Desktop) */}
-      <div className="hidden lg:flex lg:w-1/2 h-full bg-[#241812] text-[#F6F1EA] p-8 xl:p-12 flex-col justify-between relative overflow-hidden">
-        {/* Subtle Ambient Radial Glows */}
-        <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-[#EB5E3D]/15 blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-[#DDA449]/15 blur-3xl pointer-events-none" />
-
-        {/* Top Brand Logo */}
-        <div className="relative z-10">
-          <Link href="/homepage" className="inline-flex items-center gap-2.5 group">
-            <div className="w-8 h-8 flex items-center justify-center group-hover:scale-105 transition-transform">
-              <svg viewBox="0 0 32 32" fill="none" className="w-full h-full">
-                <rect x="9" y="5" width="14" height="10" rx="2.5" fill="#F6F1EA" />
-                <circle cx="13.5" cy="10" r="1.3" fill="#241812" />
-                <circle cx="18.5" cy="10" r="1.3" fill="#241812" />
-                <rect x="14.5" y="1.5" width="3" height="3.5" rx="1" fill="#F6F1EA" />
-                <rect x="6" y="17" width="20" height="11" rx="3.5" fill="#F6F1EA" />
-                <rect x="2" y="18.5" width="3" height="7" rx="1.5" fill="#F6F1EA" />
-                <rect x="27" y="18.5" width="3" height="7" rx="1.5" fill="#F6F1EA" />
-                <circle cx="16" cy="22.5" r="1.5" fill="#EB5E3D" />
-              </svg>
-            </div>
-            <span className="text-xl font-bold tracking-tighter text-white">autoflow</span>
-          </Link>
-        </div>
-
-        {/* Center Marketing & Interactive Mini Workflow Card */}
-        <div className="relative z-10 my-auto py-4 max-w-lg">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-[11px] font-semibold text-[#EB5E3D] mb-4 backdrop-blur-md border border-white/10">
-            <SparklesIcon className="w-3.5 h-3.5" />
-            AI-POWERED WORKSPACE
-          </div>
-          
-          <h1 className="text-3xl xl:text-4xl font-extrabold text-white tracking-tight leading-[1.15] mb-4">
-            Automate your entire stack with visual AI pipelines.
-          </h1>
-          
-          <p className="text-sm text-[#D5CDC5] leading-relaxed mb-6">
-            Connect LLMs, databases, webhooks, and messaging tools in minutes. Pick up right where you left off.
-          </p>
-
-          {/* Mini Workflow Pipeline Mockup Card */}
-          <div className="bg-[#2E2019] rounded-2xl p-4 border border-white/10 shadow-lg">
-            <div className="flex items-center justify-between mb-2.5 text-[11px] text-[#A89C94] font-mono">
-              <span>ACTIVE FLOW: LEAD_TRIAGE</span>
-              <span className="flex items-center gap-1 text-[#2EA38D] font-semibold">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#2EA38D] animate-pulse" />
-                RUNNING
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="flex-1 bg-[#3A2C24] rounded-xl p-2.5 border border-white/5 text-center">
-                <p className="text-[9px] text-[#A89C94] uppercase font-bold">Trigger</p>
-                <p className="text-[11px] font-bold text-white mt-0.5 truncate">POST /webhook</p>
-              </div>
-              <ArrowRightIcon className="w-3.5 h-3.5 text-[#EB5E3D] shrink-0" />
-              <div className="flex-1 bg-[#3A2C24] rounded-xl p-2.5 border border-white/5 text-center">
-                <p className="text-[9px] text-[#EB5E3D] uppercase font-bold">Claude 3.5</p>
-                <p className="text-[11px] font-bold text-white mt-0.5 truncate">Summarize</p>
-              </div>
-              <ArrowRightIcon className="w-3.5 h-3.5 text-[#EB5E3D] shrink-0" />
-              <div className="flex-1 bg-[#3A2C24] rounded-xl p-2.5 border border-white/5 text-center">
-                <p className="text-[9px] text-[#5865F2] uppercase font-bold">Discord</p>
-                <p className="text-[11px] font-bold text-white mt-0.5 truncate">#leads</p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Bottom Feature Badges */}
-        <div className="relative z-10 flex items-center gap-5 text-[11px] text-[#A89C94] font-medium border-t border-white/10 pt-4">
-          <span className="flex items-center gap-1.5">
-            <BoltIcon className="w-3.5 h-3.5 text-[#EB5E3D]" />
-            Real-time Execution
-          </span>
-          <span className="flex items-center gap-1.5">
-            <LinkIcon className="w-3.5 h-3.5 text-[#EB5E3D]" />
-            20+ Integrations
-          </span>
-          <span className="flex items-center gap-1.5">
-            <SparklesIcon className="w-3.5 h-3.5 text-[#EB5E3D]" />
-            GPT-4 & Claude 3.5
-          </span>
-        </div>
-      </div>
-
-      {/* Right Column: Signin Form */}
-      <div className="flex-1 h-full flex flex-col justify-center px-6 py-6 sm:px-10 lg:px-12 xl:px-16 bg-[#F6F1EA] overflow-y-auto lg:overflow-hidden">
-        <LoginForm onSwitchToSignup={() => router.push("/auth/signup")} />
-      </div>
-    </div>
+    <AuthShell>
+      <LoginForm onSwitchToSignup={() => router.push("/auth/signup")} />
+    </AuthShell>
   )
 }

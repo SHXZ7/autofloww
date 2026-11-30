@@ -15,6 +15,11 @@ ALLOWED_NODES = {
     "webhook",
     "google_sheets",
     "file_upload",
+    "notion",
+    "slack",
+    "airtable",
+    "api_action",
+    "integration",
     
     # Communication
     "email",
@@ -75,6 +80,7 @@ class Workflow(BaseModel):
     edges: List[Edge]
     name: Optional[str] = None
     workflow_id: Optional[str] = None
+    required_inputs: Optional[List[Dict[str, Any]]] = None
 
     class Config:
-        extra = "forbid"
+        extra = "ignore"

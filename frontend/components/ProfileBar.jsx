@@ -124,7 +124,7 @@ export default function ProfileBar() {
           background:'linear-gradient(135deg, #00D4FF 0%, #FF6B35 100%)',
           display:'flex', alignItems:'center', justifyContent:'center',
         }}>
-          <span style={{color:'white', fontWeight:700, fontSize:'11px'}}>
+          <span style={{color:'white', fontWeight:700, fontSize:'12px'}}>
             {(user?.name || 'A').charAt(0).toUpperCase()}
           </span>
         </div>
@@ -132,7 +132,7 @@ export default function ProfileBar() {
           <span style={{color:'#ddd', fontSize:'12.5px', fontWeight:500, lineHeight:'1.25', whiteSpace:'nowrap'}}>
             {user?.name || "User"}
           </span>
-          <span style={{color:'#555', fontSize:'10.5px', lineHeight:'1.25', whiteSpace:'nowrap'}}>
+          <span style={{color:'#555', fontSize:'11.5px', lineHeight:'1.25', whiteSpace:'nowrap'}}>
             {currentWorkspace?.name || "Workspace"}
           </span>
         </div>

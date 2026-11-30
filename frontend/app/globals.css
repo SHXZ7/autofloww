@@ -1,32 +1,87 @@
 @import "tailwindcss";
 
 
-:root {
-  --background: #020617;
-  --foreground: #F1F5F9;
+/* Type system: Space Grotesk for headings, Inter for text, JetBrains Mono for code and data.
+   These drive the font-display, font-sans and font-mono utilities. */
+@theme inline {
+  --font-display: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace;
 }
 
 :root {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-space-grotesk);
-  --font-mono: var(--font-space-grotesk);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #020617;
-    --foreground: #F1F5F9;
-  }
+  --background: #F6F1EA;
+  --foreground: #241812;
+  --color-background: #F6F1EA;
+  --color-foreground: #241812;
+  /* The same families, for inline styles */
+  --font-ui: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-space-grotesk), -apple-system, BlinkMacSystemFont, sans-serif;
+  background: #F6F1EA;
+  color: #241812;
+  font-family: var(--font-ui);
+  text-rendering: optimizeLegibility;
+}
+
+/* In the base layer, so that utility classes can still override any of this */
+@layer base {
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-heading);
+    letter-spacing: -0.022em;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+}
+
+/* Looping demonstrations on the homepage */
+@theme inline {
+  --animate-flow-down: flow-down 1.5s ease-in-out infinite;
+  --animate-flow-right: flow-right 1.5s ease-in-out infinite;
+  --animate-orbit: orbit 28s linear infinite;
+  --animate-orbit-reverse: orbit 28s linear infinite reverse;
+
+  @keyframes flow-down {
+    0% { top: -8%; opacity: 0; }
+    20%, 80% { opacity: 1; }
+    100% { top: 92%; opacity: 0; }
+  }
+  @keyframes flow-right {
+    0% { left: -4%; opacity: 0; }
+    20%, 80% { opacity: 1; }
+    100% { left: 96%; opacity: 0; }
+  }
+  @keyframes orbit {
+    to { rotate: 360deg; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-flow-down,
+  .animate-flow-right,
+  .animate-orbit,
+  .animate-orbit-reverse {
+    animation: none;
+  }
 }
 
 @layer utilities {
+  /* Hide scrollbar utility */
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
 
   /* Animation delays for connection pulses */
   .animation-delay-100 {
@@ -137,172 +192,110 @@ body {
   animation-play-state: paused;
 }
 
-/* ReactFlow Dark Theme Overrides */
-.react-flow {
-  background: #1a1a1a !important;
+
+.react-flow,
+.react-flow__pane,
+.react-flow__background,
+.rf-canvas-bg {
+  background: #F6F1EA !important;
 }
 
-html.light .react-flow,
-html.light .react-flow__pane,
-html.light .react-flow__background,
-html.light .rf-canvas-bg {
-  background: #f1f5f9 !important;
-}
-
+/* ---- Workflow canvas ---- */
+/* Steps */
 .react-flow__node {
   background: transparent !important;
   border: none !important;
   color: #241812 !important;
-  font-family: inherit !important;
+  font-family: var(--font-ui) !important;
 }
-
 .react-flow__node-default {
   background: transparent !important;
   border: none !important;
-  padding: 0 !important;
   color: #241812 !important;
+  font-family: var(--font-ui) !important;
 }
 
-.react-flow__node>div {
-  background: transparent !important;
-  color: #241812 !important;
-}
-
+/* Connection points */
 .react-flow__handle {
-  background: #666666 !important;
-  border: 2px solid #ffffff !important;
+  background: #FFFFFF !important;
+  border: 2px solid #C9B8A6 !important;
   width: 12px !important;
   height: 12px !important;
   left: 50% !important;
   transform: translateX(-50%) !important;
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.12s ease !important;
 }
-
-.react-flow__handle-top {
-  top: -6px !important;
+.react-flow__node:hover .react-flow__handle { border-color: #EB5E3D !important; }
+.react-flow__handle:hover {
+  background: #EB5E3D !important;
+  border-color: #EB5E3D !important;
+  transform: translateX(-50%) scale(1.3) !important;
 }
+.react-flow__handle-top { top: -6px !important; }
+.react-flow__handle-bottom { bottom: -6px !important; }
+.react-flow__handle-connecting { background: #EB5E3D !important; border-color: #EB5E3D !important; }
+.react-flow__handle-valid { background: #2EA38D !important; border-color: #2EA38D !important; }
 
-.react-flow__handle-bottom {
-  bottom: -6px !important;
-}
-
-.react-flow__handle-connecting {
-  background: #ff6d6d !important;
-}
-
-.react-flow__handle-valid {
-  background: #2ecc71 !important;
-}
-
-.react-flow__edge {
-  stroke: #ff6d6d !important;
-  stroke-width: 2px !important;
-}
-
+/* Connections */
 .react-flow__edge-path {
-  stroke: #ff6d6d !important;
+  stroke: #C9B8A6 !important;
   stroke-width: 2px !important;
-  stroke-dasharray: none !important;
-  animation: none !important;
+  transition: stroke 0.12s ease;
 }
-
-.react-flow__connection-line {
-  stroke: #ff6d6d !important;
-  stroke-width: 2px !important;
+.react-flow__edge:hover .react-flow__edge-path,
+.react-flow__edge.selected .react-flow__edge-path { stroke: #EB5E3D !important; }
+.react-flow__connection-line { stroke: #EB5E3D !important; stroke-width: 2px !important; }
+.react-flow svg defs marker path,
+.react-flow__arrowhead polyline {
+  fill: #C9B8A6 !important;
+  stroke: #C9B8A6 !important;
 }
-
-/* Enhanced arrow marker styles */
-.react-flow__arrowhead {
-  fill: #ff6d6d !important;
-  stroke: #ff6d6d !important;
-}
-
-.react-flow__edge-textwrapper {
-  background: rgba(42, 42, 42, 0.9) !important;
-  color: white !important;
-  padding: 2px 6px !important;
-  border-radius: 4px !important;
-  font-size: 12px !important;
-  border: 1px solid #666666 !important;
-}
-
-/* Custom arrow marker definitions */
-.react-flow svg defs marker {
-  overflow: visible !important;
-}
-
-.react-flow svg defs marker path {
-  fill: #ff6d6d !important;
-  stroke: #ff6d6d !important;
-  stroke-width: 1px !important;
-}
-
-.react-flow svg defs marker polygon {
-  fill: #ff6d6d !important;
-  stroke: #ff6d6d !important;
-  stroke-width: 1px !important;
-}
-
-/* Ensure arrow visibility */
-.react-flow__edge .react-flow__edge-path[marker-end] {
-  stroke: #ff6d6d !important;
-}
-
-/* Remove all edge animations */
 .react-flow__edge.animated .react-flow__edge-path {
   stroke-dasharray: none !important;
   animation: none !important;
 }
 
-.react-flow__edge.animated {
-  animation: none !important;
+/* Zoom controls */
+.react-flow__controls {
+  background: #FFFFFF !important;
+  border: 1px solid #E5DCD0 !important;
+  border-radius: 12px !important;
+  padding: 3px !important;
+  box-shadow: 0 10px 26px -18px rgba(36,24,18,0.45) !important;
+  overflow: hidden !important;
 }
-
-/* Hover effects for edges */
-.react-flow__edge:hover .react-flow__edge-path {
-  stroke: #ff5252 !important;
-  stroke-width: 3px !important;
+.react-flow__controls button {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 8px !important;
+  color: #5F5047 !important;
+  margin: 0 !important;
+  width: 30px !important;
+  height: 30px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  transition: color 0.12s ease, background 0.12s ease !important;
 }
-
-.react-flow__edge:hover .react-flow__arrowhead {
-  fill: #ff5252 !important;
-  stroke: #ff5252 !important;
-}
+.react-flow__controls button svg { fill: currentColor !important; max-width: 13px; max-height: 13px; }
+.react-flow__controls button:hover { background: #F6F1EA !important; color: #241812 !important; }
+.react-flow__attribution { display: none !important; }
 
 /* Remove any default white backgrounds */
 * {
   box-sizing: border-box;
 }
 
-/* Custom scrollbar for the entire app */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+/* Pages and panels still scroll; no scrollbar is drawn */
+* {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none;
 }
 
-::-webkit-scrollbar-track {
-  background: #252525;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #666666;
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #888888;
-}
-
-::-webkit-scrollbar-track {
-  background: #252525;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #666666;
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #888888;
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* ===== LIGHT MODE ===== */
@@ -453,49 +446,63 @@ html.light .hover\:text-\[\#F1F5F9\]:hover {
 }
 
 /* ---- Inputs / forms ---- */
-html.light input,
-html.light textarea,
-html.light select {
+html.light input:not(.auth-field),
+html.light textarea:not(.auth-field),
+html.light select:not(.auth-field) {
   background-color: #ffffff !important;
   color: #0f172a !important;
   border-color: #cbd5e1 !important;
 }
 
 /* ---- Scrollbar ---- */
-html.light ::-webkit-scrollbar-track {
-  background: #e2e8f0;
-}
-
-html.light ::-webkit-scrollbar-thumb {
-  background: #94a3b8;
-}
-
-html.light ::-webkit-scrollbar-thumb:hover {
-  background: #64748b;
-}
-
 html.light .hover\:text-\[\#F1F5F9\]:hover {
   color: #0f172a !important;
 }
 
 /* ---- Inputs / forms ---- */
-html.light input,
-html.light textarea,
-html.light select {
+html.light input:not(.auth-field),
+html.light textarea:not(.auth-field),
+html.light select:not(.auth-field) {
   background-color: #ffffff !important;
   color: #0f172a !important;
   border-color: #cbd5e1 !important;
 }
 
 /* ---- Scrollbar ---- */
-html.light ::-webkit-scrollbar-track {
-  background: #e2e8f0;
+/* ---- Settings ---- */
+@media (prefers-reduced-motion: no-preference) {
+  .settings-enter {
+    animation: settings-enter 0.28s ease-out;
+  }
+
+  .settings-drawer[open],
+  .settings-sheet {
+    animation: settings-sheet 0.26s ease-out;
+  }
+
+  .settings-side {
+    animation: settings-side-in 0.22s ease-out;
+  }
+
+  @media (min-width: 640px) {
+    .settings-drawer[open] {
+      animation-name: settings-side;
+    }
+  }
 }
 
-html.light ::-webkit-scrollbar-thumb {
-  background: #94a3b8;
+@keyframes settings-enter {
+  from { opacity: 0; transform: translateY(8px); }
 }
 
-html.light ::-webkit-scrollbar-thumb:hover {
-  background: #64748b;
+@keyframes settings-sheet {
+  from { transform: translateY(100%); }
+}
+
+@keyframes settings-side {
+  from { transform: translateX(100%); }
+}
+
+@keyframes settings-side-in {
+  from { opacity: 0; transform: translateX(24px); }
 }

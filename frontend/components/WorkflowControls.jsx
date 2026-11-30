@@ -1,697 +1,509 @@
 "use client"
-import { useState, useEffect, useRef } from "react"
-import { useFlowStore } from "../stores/flowStore"
+
+/**
+ * The editor's top bar: the workflow's name and save state on the left, the actions on the
+ * right. Saving updates the open workflow in place; only a new or copied workflow is created.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react"
+import { useRouter } from "next/navigation"
 import {
-  TrashIcon,
-  PlayIcon,
-  BugAntIcon,
-  ClockIcon,
-  FolderOpenIcon,
   CheckIcon,
+  DocumentDuplicateIcon,
+  EllipsisHorizontalIcon,
+  FolderOpenIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
-  StopCircleIcon   
+  StopCircleIcon,
+  StopIcon,
+  TrashIcon,
 } from "@heroicons/react/24/outline"
+import { useFlowStore } from "../stores/flowStore"
+import { useNotify } from "./shell/AppShell"
+import ConfirmDialog from "./shell/ConfirmDialog"
+import { Spinner } from "./shell/ui"
+import { GoogleSetupDialog, OpenDialog, SaveDialog } from "./editor/EditorDialogs"
+import { runSummary, savedAgo, signature } from "./editor/workflowState"
+import { nodeType } from "../lib/nodeTypes"
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net'
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net"
 
-const GOOGLE_REQUIRED_NODE_TYPES = new Set([
-  'gmail_trigger',
-  'email',
-  'google_sheets',
-  'file_upload',
-])
+// Steps that act on the user's own Google account
+const GOOGLE_STEPS = new Set(["gmail_trigger", "email", "google_sheets", "file_upload"])
 
-const NODE_LABELS = {
-  gmail_trigger: 'Gmail Trigger',
-  email: 'Email',
-  google_sheets: 'Google Sheets',
-  file_upload: 'Google Drive Upload',
-}
+const iconButton =
+  "flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[#5F5047] transition-colors hover:border-[#E5DCD0] hover:bg-[#F6F1EA] hover:text-[#241812] disabled:cursor-not-allowed disabled:opacity-40"
+const barButton =
+  "inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3.5 text-[13px] font-semibold transition-colors disabled:cursor-not-allowed"
+const quiet = `${barButton} border-[#E0D6CA] bg-white text-[#241812] enabled:hover:border-[#241812] disabled:opacity-50`
+const run = `${barButton} border-[#EB5E3D] bg-[#EB5E3D] text-white enabled:hover:border-[#D94F2F] enabled:hover:bg-[#D94F2F] disabled:opacity-60`
+const stop = `${barButton} border-[#F0C4BC] bg-[#FDF1EF] text-[#B33A18] enabled:hover:border-[#C2441F] disabled:opacity-60`
 
-// ── Toolbar button base styles ──────────────────────────────────────────────
-function TBtn({ children, onClick, disabled, accent, success, danger, title, style }) {
-  const [hov, setHov] = useState(false)
-  const base = {
-    display: 'flex', alignItems: 'center', gap: '6px',
-    padding: '6px 14px', borderRadius: '10px', border: 'none',
-    cursor: disabled ? 'not-allowed' : 'pointer',
-    fontSize: '13px', fontWeight: '600',
-    fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)",
-    transition: 'all 0.15s ease',
-    whiteSpace: 'nowrap', flexShrink: 0,
-    opacity: disabled ? 0.45 : 1,
-    ...style,
-  }
-  const variant = accent ? {
-    background: hov ? '#D94F2F' : '#EB5E3D',
-    color: '#FFFFFF',
-    boxShadow: hov ? '0 4px 14px rgba(235,94,61,0.35)' : '0 2px 8px rgba(235,94,61,0.2)',
-  } : success ? {
-    background: hov ? '#258572' : '#2EA38D',
-    color: '#FFFFFF',
-    boxShadow: hov ? '0 4px 14px rgba(46,163,141,0.35)' : '0 2px 8px rgba(46,163,141,0.2)',
-  } : danger ? {
-    background: hov ? 'rgba(239,68,68,0.2)' : 'rgba(239,68,68,0.1)',
-    color: '#EF4444',
-    border: '1px solid rgba(239,68,68,0.25)',
-  } : {
-    background: hov ? '#E5DCD0' : '#EDE6DC',
-    color: '#241812',
-    border: '1px solid #E5DCD0',
-  }
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
-      style={{ ...base, ...variant }}
-      onMouseEnter={() => setHov(true)}
-      onMouseLeave={() => setHov(false)}
-    >
-      {children}
-    </button>
-  )
-}
+export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggleNodeSidebar = () => {} }) {
+  const router = useRouter()
+  const notify = useNotify()
+  const nodes = useFlowStore((state) => state.nodes)
+  const edges = useFlowStore((state) => state.edges)
+  const savedWorkflows = useFlowStore((state) => state.savedWorkflows)
+  const currentWorkflowId = useFlowStore((state) => state.currentWorkflowId)
+  const workflowStatus = useFlowStore((state) => state.workflowStatus)
+  const { setLastRun, updateNodeData, saveWorkflow, updateWorkflow, loadWorkflows, loadWorkflow, deleteWorkflow, newWorkflow, setWorkflowStatus, checkWorkflowStatus, cancelWorkflowRun } =
+    useFlowStore.getState()
 
-export default function WorkflowControls() {
-  const {
-    nodes, edges,
-    saveWorkflow,
-    loadWorkflows,
-    loadWorkflow,
-    deleteWorkflow,
-    newWorkflow,
-    savedWorkflows,
-    currentWorkflowId,
-  } = useFlowStore()
-
-  // ── state ──────────────────────────────────────────────────────────────────
-  const [showSaveDialog, setShowSaveDialog]       = useState(false)
-  const [showLoadDialog, setShowLoadDialog]       = useState(false)
-  const [showDeleteDialog, setShowDeleteDialog]   = useState(false)
-  const [showVersionPanel, setShowVersionPanel]   = useState(false)
-  const [workflowToDelete, setWorkflowToDelete]   = useState(null)
-  const [workflowName, setWorkflowName]           = useState("")
-  const [saving, setSaving]                       = useState(false)
-  const [deleting, setDeleting]                   = useState(false)
-  const [running, setRunning]                       = useState(false)
-  const [stopping, setStopping]                     = useState(false)
-  const [editingName, setEditingName]             = useState(false)
-  const [nameInput, setNameInput]                 = useState("")
-  const [showSetupModal, setShowSetupModal]       = useState(false)
-  const [setupMissingNodes, setSetupMissingNodes] = useState([])
-  const nameRef = useRef(null)
-  const [isLight, setIsLight] = useState(() => {
-    if (typeof window === 'undefined') return false
-    return (localStorage.getItem('theme') || 'dark') === 'light'
-  })
-  const [isMobile, setIsMobile] = useState(false)
-  useEffect(() => {
-    const update = () => setIsLight(document.documentElement.classList.contains('light'))
-    update()
-    const observer = new MutationObserver(update)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-    return () => observer.disconnect()
-  }, [])
-
-  useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth <= 900)
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
+  const [dialog, setDialog] = useState(null) // which pop-up is open, with what it needs
+  const [saving, setSaving] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [draftName, setDraftName] = useState("") // a name typed before the first save
+  const [editingName, setEditingName] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  const menu = useRef(null)
 
   useEffect(() => { loadWorkflows() }, [loadWorkflows])
+  useEffect(() => {
+    if (currentWorkflowId) checkWorkflowStatus(currentWorkflowId)
+  }, [currentWorkflowId, checkWorkflowStatus])
 
-  // keep nameInput in sync with current workflow
-  const currentName = savedWorkflows.find(w => w._id === currentWorkflowId)?.name || null
+  // Keeps "Saved 5 min ago" current
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
 
-  // ── handlers ──────────────────────────────────────────────────────────────
-  const handleSave = async () => {
-    if (!workflowName.trim()) return
+  const stored = savedWorkflows.find((workflow) => workflow._id === currentWorkflowId)
+  const name = stored?.name || draftName || "Untitled workflow"
+  const live = workflowStatus === "active"
+  const busy = running || workflowStatus === "running"
+  // An opened workflow is unsaved once the canvas differs from what is stored; a new one, once it has steps
+  const dirty = currentWorkflowId
+    ? Boolean(stored) && signature(nodes, edges) !== signature(stored.nodes, stored.edges)
+    : nodes.length > 0
+  const scheduleNodes = nodes.filter((node) => node.type === "schedule")
+
+  // Warn before the tab is closed with unsaved work
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event) => { event.preventDefault(); event.returnValue = "" }
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [dirty])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const close = (event) => {
+      if (event.type === "keydown" ? event.key === "Escape" : !menu.current?.contains(event.target)) setMenuOpen(false)
+    }
+    document.addEventListener("pointerdown", close)
+    document.addEventListener("keydown", close)
+    return () => {
+      document.removeEventListener("pointerdown", close)
+      document.removeEventListener("keydown", close)
+    }
+  }, [menuOpen])
+
+  // ── Saving ───────────────────────────────────────────────────────────────
+  const createWorkflow = async (newName) => {
+    const result = await saveWorkflow(newName)
+    if (result.success) {
+      setDraftName("")
+      setDialog(null)
+      notify("Workflow saved")
+    }
+    return result
+  }
+
+  const save = useCallback(async () => {
+    // Ctrl+S also lands here, so an unchanged or empty workflow is left alone
+    if (saving || nodes.length === 0 || (currentWorkflowId && !dirty)) return
+    if (!currentWorkflowId) {
+      if (draftName.trim()) {
+        setSaving(true)
+        const result = await createWorkflow(draftName.trim())
+        setSaving(false)
+        if (!result.success) notify(result.error, "error")
+      } else {
+        setDialog({ kind: "save" })
+      }
+      return
+    }
     setSaving(true)
-    const result = await saveWorkflow(workflowName)
+    const result = await updateWorkflow()
     setSaving(false)
-    if (result.success) { setShowSaveDialog(false); setWorkflowName("") }
-    else alert(`Failed to save: ${result.error}`)
-  }
+    if (result.success) notify("Changes saved")
+    else notify(result.error, "error")
+  }, [saving, nodes.length, currentWorkflowId, dirty, draftName]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleLoad = async (workflowId) => {
-    const result = await loadWorkflow(workflowId)
-    if (result.success) setShowLoadDialog(false)
-    else alert(`Failed to load: ${result.error}`)
-  }
-
-  const handleDeleteClick  = (wf) => { setWorkflowToDelete(wf); setShowDeleteDialog(true) }
-  const handleDeleteConfirm = async () => {
-    if (!workflowToDelete) return
-    setDeleting(true)
-    const result = await deleteWorkflow(workflowToDelete._id)
-    setDeleting(false)
-    if (result.success) { setShowDeleteDialog(false); setWorkflowToDelete(null); loadWorkflows() }
-    else alert(`Failed to delete: ${result.error}`)
-  }
-
-  const scheduleNodes = nodes.filter(n => n.type === 'schedule')
-
-  const handleStopSchedule = async () => {
-    if (scheduleNodes.length === 0) return
-    const token = localStorage.getItem('token')
-    setStopping(true)
-    const results = []
-    for (const node of scheduleNodes) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/schedule/stop/scheduled_${node.id}`, {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` },
-        })
-        const data = await res.json()
-        results.push(data.message || data.error || 'Unknown')
-      } catch (e) {
-        results.push('Error: ' + e.message)
+  // Ctrl+S / Cmd+S saves instead of downloading the page
+  useEffect(() => {
+    const onKey = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault()
+        save()
       }
     }
-    setStopping(false)
-    alert('Stop schedule results:\n' + results.join('\n'))
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [save])
+
+  const rename = async (value) => {
+    setEditingName(false)
+    const next = value.trim().slice(0, 120)
+    if (!next || next === name) return
+    if (!currentWorkflowId) {
+      setDraftName(next)
+      return
+    }
+    // Send what is stored, so renaming does not also save half-finished canvas changes
+    const result = await updateWorkflow({ name: next, nodes: stored?.nodes || [], edges: stored?.edges || [] })
+    if (result.success) notify("Workflow renamed")
+    else notify(result.error, "error")
   }
 
-  const handleRun = async () => {
-    if (nodes.length === 0) { alert("No nodes to run."); return }
+  // ── Switching workflows ──────────────────────────────────────────────────
+  const unlessUnsaved = (action, what) => {
+    if (dirty) setDialog({ kind: "discard", then: action, what })
+    else action()
+  }
+
+  const startNew = () => {
+    newWorkflow()
+    setDraftName("")
+    setDialog(null)
+  }
+
+  const openWorkflow = async (workflow) => {
+    if (workflow._id === currentWorkflowId) {
+      setDialog(null)
+      return true
+    }
+    const proceed = async () => {
+      const result = await loadWorkflow(workflow._id)
+      if (!result.success) {
+        notify(result.error || "Could not open the workflow", "error")
+        return false
+      }
+      setDraftName("")
+      setDialog(null)
+      return true
+    }
+    if (dirty) {
+      setDialog({ kind: "discard", then: proceed, what: `open "${workflow.name || "Unnamed workflow"}"` })
+      return true
+    }
+    return proceed()
+  }
+
+  const removeWorkflow = async () => {
+    const result = await deleteWorkflow(currentWorkflowId)
+    setDialog(null)
+    if (result.success) notify("Workflow deleted")
+    else notify(result.error, "error")
+  }
+
+  // ── Running ──────────────────────────────────────────────────────────────
+  const startRun = async () => {
+    if (nodes.length === 0) {
+      notify("Add a step before running", "info", { detail: "Drag one in from the left, or describe a workflow below." })
+      return
+    }
     const token = localStorage.getItem("token")
-    if (!token) { alert("Authentication required."); return }
+    if (!token) {
+      notify("Please sign in again", "error")
+      return
+    }
 
-    const requiredNodes = nodes
-      .filter((node) => GOOGLE_REQUIRED_NODE_TYPES.has(node.type))
-      .map((node) => ({
-        id: node.id,
-        type: node.type,
-        label: node.data?.label || NODE_LABELS[node.type] || node.type,
-      }))
-
-    const requiresGoogleToken = requiredNodes.length > 0
-    if (requiresGoogleToken) {
+    const googleSteps = nodes
+      .filter((node) => GOOGLE_STEPS.has(node.type))
+      .map((node) => ({ id: node.id, type: node.type, label: node.data?.label || nodeType(node.type).label }))
+    if (googleSteps.length) {
+      let connected = false
       try {
-        const keyRes = await fetch(`${API_BASE_URL}/api/user/api-keys`, {
-          headers: { Authorization: `Bearer ${token}` },
-        })
-
-        const keyData = await keyRes.json()
-        const keys = keyData?.apiKeys || {}
-        const hasGoogleToken = Boolean(
-          keys.google_token_json?.isActive ||
-          keys.gmail_token_json?.isActive ||
-          keys.google?.isActive
-        )
-
-        if (!hasGoogleToken) {
-          setSetupMissingNodes(requiredNodes)
-          setShowSetupModal(true)
-          return
-        }
-      } catch (e) {
-        setSetupMissingNodes(requiredNodes)
-        setShowSetupModal(true)
+        const response = await fetch(`${API_BASE_URL}/api/user/api-keys`, { headers: { Authorization: `Bearer ${token}` } })
+        const keys = (await response.json())?.apiKeys || {}
+        connected = Boolean(keys.google_token_json?.isActive || keys.gmail_token_json?.isActive || keys.google?.isActive)
+      } catch { /* treated as not connected */ }
+      if (!connected) {
+        setDialog({ kind: "google", steps: googleSteps })
         return
       }
     }
 
     setRunning(true)
+    setLastRun(null)
+    // Whether the saved workflow had no unsaved edits, so a new webhook address can be saved quietly
+    const wasSaved = Boolean(currentWorkflowId) && !dirty
+    const started = performance.now()
     try {
-      const res = await fetch(`${API_BASE_URL}/run`, {
+      const response = await fetch(`${API_BASE_URL}/run`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
-        body: JSON.stringify({
-          nodes,
-          edges,
-          name: currentName || "Unnamed Workflow",
-          workflow_id: currentWorkflowId || null,
-        }),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ nodes, edges, name, workflow_id: currentWorkflowId || null }),
       })
-      const result = await res.json()
-      if (res.ok) alert("Workflow ran successfully!\n" + JSON.stringify(result.message, null, 2))
-      else alert("Workflow failed: " + JSON.stringify(result, null, 2))
-    } catch (e) { alert("Error: " + e.message) }
+      const result = await response.json()
+      if (response.status === 409) {
+        setWorkflowStatus("active")
+        notify("This workflow is already live", "info", { detail: "Stop it first, then run it again." })
+      } else if (!response.ok) {
+        notify("The run could not start", "error", { detail: String(result.detail || result.error || response.statusText).slice(0, 180) })
+      } else {
+        const triggered = nodes.some((node) => ["gmail_trigger", "schedule", "webhook"].includes(node.type))
+        const nowLive = triggered || result.is_active || result.status === "active"
+        setWorkflowStatus(nowLive ? "active" : "idle")
+        // Each step shows what it reported, on the canvas and in its settings
+        if (result.message && typeof result.message === "object") setLastRun(result.message)
+        // Webhook steps get their secret address from the server
+        const addresses = Object.entries(result.webhooks || {})
+        for (const [stepId, key] of addresses) {
+          updateNodeData(stepId, { webhook_url: `${API_BASE_URL}/webhook/trigger/${key}` })
+        }
+        if (addresses.length && wasSaved) await updateWorkflow()
+        const summary = runSummary({ ...result, is_active: nowLive }, (performance.now() - started) / 1000)
+        notify(summary.text, summary.type, { detail: summary.detail, action: { label: "See it in Run history", href: "/runs" } })
+      }
+    } catch (error) {
+      notify("The run could not start", "error", { detail: error.message })
+    }
     setRunning(false)
   }
 
-  const startEditName = () => {
-    setNameInput(currentName || "")
-    setEditingName(true)
-    setTimeout(() => nameRef.current?.select(), 30)
-  }
-  const commitName = async () => {
-    setEditingName(false)
-    if (!nameInput.trim() || nameInput === currentName) return
-    setSaving(true)
-    await saveWorkflow(nameInput.trim())
-    setSaving(false)
+  const stopRun = async () => {
+    const result = await cancelWorkflowRun(currentWorkflowId)
+    setDialog(null)
+    if (result.success) notify("Workflow stopped", "success", { detail: "Its schedules and email listeners are off." })
+    else notify(result.error || "Could not stop the workflow", "error")
   }
 
-  // ── render ────────────────────────────────────────────────────────────────
+  const stopSchedules = async () => {
+    setMenuOpen(false)
+    const token = localStorage.getItem("token")
+    let failed = 0
+    for (const node of scheduleNodes) {
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/schedule/stop/scheduled_${node.id}?workflow_id=${currentWorkflowId || "current_canvas"}`,
+          { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+        )
+        const data = await response.json()
+        if (!response.ok || data.error) failed += 1
+      } catch {
+        failed += 1
+      }
+    }
+    await checkWorkflowStatus(currentWorkflowId)
+    if (failed === 0) notify("Schedules stopped")
+    else notify(`${failed} of ${scheduleNodes.length} schedules could not be stopped`, "error", { detail: "They may not have been running." })
+  }
+
+  const menuItems = [
+    { label: "Save as a copy", icon: DocumentDuplicateIcon, onClick: () => setDialog({ kind: "copy" }), show: nodes.length > 0 },
+    { label: "Stop schedules", icon: StopCircleIcon, onClick: stopSchedules, show: scheduleNodes.length > 0 && !live },
+    { label: "Delete workflow", icon: TrashIcon, onClick: () => setDialog({ kind: "delete" }), show: Boolean(currentWorkflowId), danger: true },
+  ].filter((item) => item.show)
+
+  const saveState = saving
+    ? "Saving…"
+    : !currentWorkflowId
+      ? nodes.length ? "Not saved yet" : "New workflow"
+      : dirty ? "Unsaved changes" : stored ? `Saved ${savedAgo(stored.updated_at, now)}` : "Saved"
+
+  // ── Render ───────────────────────────────────────────────────────────────
   return (
-    <div style={{
-      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-      width: '100%', gap: '8px',
-    }}>
+    <div className="flex w-full items-center gap-2 sm:gap-3">
+      {/* The step list is a pop-over on phones, opened from the canvas */}
+      <div className="hidden shrink-0 items-center gap-3 min-[901px]:flex">
+        <button
+          type="button"
+          onClick={onToggleNodeSidebar}
+          aria-label={nodeSidebarCollapsed ? "Show the step list" : "Hide the step list"}
+          aria-pressed={!nodeSidebarCollapsed}
+          title={`${nodeSidebarCollapsed ? "Show" : "Hide"} the step list (Ctrl+B)`}
+          className={iconButton}
+        >
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <rect width="18" height="18" x="3" y="3" rx="2" />
+            <path d="M9 3v18" />
+            {nodeSidebarCollapsed ? <path d="M14 9l3 3-3 3" /> : <path d="M16 15l-3-3 3-3" />}
+          </svg>
+        </button>
+        <span aria-hidden="true" className="h-6 w-px bg-[#E5DCD0]" />
+      </div>
 
-      {/* ── LEFT: workflow name ─────────────────────────────────────────── */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-        {!isMobile && (
-          <>
-            {/* New workflow */}
-            <button
-              onClick={newWorkflow}
-              title="New Workflow"
-              style={{
-                display:'flex', alignItems:'center', justifyContent:'center',
-                width:'30px', height:'30px', borderRadius:'10px',
-                border: '1px solid #E5DCD0',
-                background: '#EDE6DC', color:'#241812', cursor:'pointer',
-                flexShrink:0, transition:'all 0.15s ease',
-              }}
-              onMouseEnter={e=>{e.currentTarget.style.background='#E5DCD0';e.currentTarget.style.color='#EB5E3D'}}
-              onMouseLeave={e=>{e.currentTarget.style.background='#EDE6DC';e.currentTarget.style.color='#241812'}}
-            >
-              <PlusIcon style={{width:'15px',height:'15px'}} />
-            </button>
-
-            {/* Divider */}
-            <div style={{width:'1px', height:'20px', background: '#E5DCD0', flexShrink:0}} />
-          </>
-        )}
-
-        {/* Workflow name pill */}
-        <div style={{
-          display:'flex', alignItems:'center', gap:'8px',
-          padding:'5px 12px 5px 10px',
-          borderRadius:'10px',
-          background: '#F6F1EA',
-          border: '1px solid #E5DCD0',
-          minWidth:0, maxWidth: isMobile ? '150px' : '240px',
-        }}>
-          <div style={{width:'7px',height:'7px',borderRadius:'50%',background:'#EB5E3D',flexShrink:0,
-            boxShadow:'0 0 6px rgba(235,94,61,0.6)'}} />
+      {/* Name and save state */}
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
           {editingName ? (
             <input
-              ref={nameRef}
-              value={nameInput}
-              onChange={e => setNameInput(e.target.value)}
-              onBlur={commitName}
-              onKeyDown={e => { if(e.key==='Enter') commitName(); if(e.key==='Escape') setEditingName(false) }}
-              style={{
-                background:'transparent', border:'none', outline:'none',
-                color: '#241812', fontSize:'13px', fontWeight:'600',
-                fontFamily:"var(--font-space-grotesk, system-ui, sans-serif)", width:'140px',
-              }}
               autoFocus
+              defaultValue={stored?.name || draftName}
+              placeholder="Name this workflow"
+              maxLength={120}
+              aria-label="Workflow name"
+              onFocus={(event) => event.target.select()}
+              onBlur={(event) => rename(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur()
+                if (event.key === "Escape") setEditingName(false)
+              }}
+              className="auth-field h-8 w-full max-w-[320px] rounded-lg border border-[#EB5E3D] bg-white px-2 text-[15px] font-bold text-[#241812] outline-none ring-4 ring-[#EB5E3D]/15"
             />
           ) : (
-            <span
-              onClick={currentWorkflowId ? startEditName : undefined}
-              style={{
-                fontSize:'13px', fontWeight:'600',
-                color: '#241812',
-                overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap',
-                cursor: currentWorkflowId ? 'text' : 'default',
-                userSelect:'none',
-              }}
+            <button
+              type="button"
+              onClick={() => setEditingName(true)}
+              title="Rename"
+              className="group flex min-w-0 cursor-text items-center gap-1.5 rounded-lg px-2 py-1 -mx-2 text-left hover:bg-[#F6F1EA]"
             >
-              {currentName || 'Untitled Workflow'}
+              <span className={`truncate text-[15px] font-bold ${stored || draftName ? "text-[#241812]" : "text-[#8A7C72]"}`}>{name}</span>
+              <PencilIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#A89C94] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+              <span className="sr-only">(rename)</span>
+            </button>
+          )}
+          {(live || busy) && (
+            <span
+              role="status"
+              className={`hidden shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold sm:inline-flex ${
+                live ? "bg-[#E4F4EF] text-[#1F7A69]" : "bg-[#FCEAE6] text-[#B33A18]"
+              }`}
+            >
+              <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${live ? "animate-pulse bg-[#2EA38D]" : "animate-pulse bg-[#EB5E3D]"}`} />
+              {live ? "Live" : "Running"}
             </span>
           )}
-          {currentWorkflowId && !editingName && !isMobile && (
-            <PencilIcon
-              onClick={startEditName}
-              style={{width:'12px',height:'12px',color:'#736357',cursor:'pointer',flexShrink:0,marginLeft:'2px'}}
-            />
-          )}
         </div>
+        <p className="flex items-center gap-1.5 truncate text-[11px] font-medium text-[#8A7C72]">
+          {dirty && !saving && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#DDA449]" />}
+          {live && <span className="text-[#1F7A69] sm:hidden">Live · </span>}
+          {saveState}
+        </p>
       </div>
 
-      {/* ── CENTER / RIGHT: action buttons ─────────────────────────────── */}
-      <div style={{ display:'flex', alignItems:'center', gap: isMobile ? '4px' : '6px', flexShrink:0 }}>
+      {/* Actions */}
+      <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+        <button type="button" onClick={() => setDialog({ kind: "open" })} aria-label="Open a workflow" title="Open a workflow" className={`${quiet} max-lg:w-9 max-lg:px-0`}>
+          <FolderOpenIcon aria-hidden="true" className="h-4 w-4" />
+          <span className="hidden lg:inline">Open</span>
+        </button>
+        <button type="button" onClick={() => unlessUnsaved(startNew, "start a new workflow")} aria-label="New workflow" title="New workflow" className={`${iconButton} max-sm:hidden`}>
+          <PlusIcon className="h-[18px] w-[18px]" />
+        </button>
 
-        {isMobile ? (
-          <>
-            <TBtn
-              onClick={() => setShowSaveDialog(true)}
-              disabled={saving}
-              success
-              title="Save workflow"
-              style={{ width:'32px', height:'32px', padding:'0', justifyContent:'center' }}
-            >
-              <CheckIcon style={{width:'14px',height:'14px'}} />
-            </TBtn>
-
-            <TBtn
-              onClick={() => setShowLoadDialog(true)}
-              title="Load workflow"
-              light={isLight}
-              style={{ width:'32px', height:'32px', padding:'0', justifyContent:'center' }}
-            >
-              <FolderOpenIcon style={{width:'14px',height:'14px'}} />
-            </TBtn>
-
-            <TBtn
-              onClick={handleRun}
-              disabled={running}
-              accent
-              title="Run workflow"
-              style={{ width:'32px', height:'32px', padding:'0', justifyContent:'center' }}
-            >
-              <PlayIcon style={{width:'14px',height:'14px'}} />
-            </TBtn>
-          </>
-        ) : (
-          <>
-
-        {/* Save */}
-        <TBtn onClick={() => setShowSaveDialog(true)} disabled={saving} success title="Save workflow">
-          <CheckIcon style={{width:'13px',height:'13px'}} />
-          {saving ? 'Saving…' : 'Save'}
-        </TBtn>
-
-        {/* Load */}
-        <TBtn onClick={() => setShowLoadDialog(true)} title="Load a workflow" light={isLight}>
-          <FolderOpenIcon style={{width:'13px',height:'13px'}} />
-          Load
-          {savedWorkflows.length > 0 && (
-            <span style={{
-              fontSize:'10px', fontWeight:700,
-              background: isLight ? '#e8e4de' : '#1e293b',
-              color: isLight ? '#52525b' : '#64748b',
-              padding:'1px 5px', borderRadius:'10px',
-            }}>{savedWorkflows.length}</span>
+        <div ref={menu} className="relative">
+          <button
+            type="button"
+            onClick={() => setMenuOpen(!menuOpen)}
+            aria-label="More actions"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            title="More actions"
+            disabled={menuItems.length === 0 && !menuOpen}
+            className={iconButton}
+          >
+            <EllipsisHorizontalIcon className="h-5 w-5" />
+          </button>
+          {menuOpen && (
+            <div role="menu" className="settings-enter absolute right-0 top-11 z-50 w-56 overflow-hidden rounded-xl border border-[#E5DCD0] bg-white p-1 shadow-[0_18px_40px_-18px_rgba(36,24,18,0.45)]">
+              <button role="menuitem" type="button" onClick={() => { setMenuOpen(false); unlessUnsaved(startNew, "start a new workflow") }} className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-[#241812] hover:bg-[#F6F1EA] sm:hidden">
+                <PlusIcon aria-hidden="true" className="h-4 w-4 text-[#8A7C72]" />
+                New workflow
+              </button>
+              {menuItems.map(({ label, icon: Icon, onClick, danger }) => (
+                <button
+                  key={label}
+                  role="menuitem"
+                  type="button"
+                  onClick={() => { setMenuOpen(false); onClick() }}
+                  className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium hover:bg-[#F6F1EA] ${danger ? "text-[#B33A18]" : "text-[#241812]"}`}
+                >
+                  <Icon aria-hidden="true" className={`h-4 w-4 ${danger ? "" : "text-[#8A7C72]"}`} />
+                  {label}
+                </button>
+              ))}
+            </div>
           )}
-        </TBtn>
+        </div>
 
-        {/* Divider */}
-        <div style={{width:'1px', height:'18px', background: isLight ? '#e8e4de' : '#1e293b', flexShrink:0}} />
+        <span aria-hidden="true" className="mx-0.5 hidden h-6 w-px bg-[#E5DCD0] sm:block" />
 
-        {/* Debug */}
-        <TBtn
-          onClick={() => alert(`Canvas has ${nodes.length} node(s) and ${edges.length} edge(s).`)}
-          title="Debug — inspect canvas state"
-          light={isLight}
+        <button
+          type="button"
+          onClick={save}
+          disabled={saving || (!dirty && Boolean(currentWorkflowId)) || nodes.length === 0}
+          aria-label={dirty || !currentWorkflowId ? "Save" : "Saved"}
+          title="Save (Ctrl+S)"
+          className={`${quiet} max-sm:w-9 max-sm:px-0`}
         >
-          <BugAntIcon style={{width:'13px',height:'13px'}} />
-          Debug
-        </TBtn>
+          {saving ? <Spinner /> : <CheckIcon aria-hidden="true" className="h-4 w-4 stroke-[2.2]" />}
+          <span className="hidden sm:inline">{saving ? "Saving…" : currentWorkflowId && !dirty ? "Saved" : "Save"}</span>
+        </button>
 
-        {/* Version History */}
-        <TBtn onClick={() => setShowVersionPanel(v => !v)} title="Version history" light={isLight}>
-          <ClockIcon style={{width:'13px',height:'13px'}} />
-          History
-        </TBtn>
-
-        {/* Divider */}
-        <div style={{width:'1px', height:'18px', background: isLight ? '#e8e4de' : '#1e293b', flexShrink:0}} />
-
-        {/* Stop Schedule — only shown when schedule nodes exist */}
-        {scheduleNodes.length > 0 && (
-          <TBtn onClick={handleStopSchedule} disabled={stopping} danger title="Stop all scheduled runs for this workflow">
-            <StopCircleIcon style={{width:'13px',height:'13px'}} />
-            {stopping ? 'Stopping…' : 'Stop Schedule'}
-          </TBtn>
-        )}
-
-        {/* Run — accent CTA */}
-        <TBtn onClick={handleRun} disabled={running} accent title="Run workflow">
-          <PlayIcon style={{width:'13px',height:'13px'}} />
-          {running ? 'Running…' : 'Run'}
-        </TBtn>
-          </>
+        {live ? (
+          <button type="button" onClick={() => setDialog({ kind: "stop" })} aria-label="Stop" className={`${stop} max-sm:w-9 max-sm:px-0`}>
+            <StopIcon aria-hidden="true" className="h-4 w-4" />
+            <span className="hidden sm:inline">Stop</span>
+          </button>
+        ) : (
+          <button type="button" onClick={startRun} disabled={busy} aria-label={busy ? "Running" : "Run"} className={`${run} max-sm:w-9 max-sm:px-0`}>
+            {busy ? <Spinner /> : <PlayIcon aria-hidden="true" className="h-4 w-4" />}
+            <span className="hidden sm:inline">{busy ? "Running…" : "Run"}</span>
+          </button>
         )}
       </div>
 
-      {/* ── Version History panel (inline dropdown) ────────────────────── */}
-      {showVersionPanel && (
-        <div style={{
-          position:'fixed', top:'56px', right:'16px', zIndex:60,
-          background: isLight ? '#ffffff' : '#0f172a',
-          border: `1px solid ${isLight ? '#e8e4de' : '#334155'}`,
-          borderRadius:'12px', padding:'16px', width:'280px',
-          boxShadow: isLight ? '0 16px 48px rgba(0,0,0,0.08)' : '0 16px 48px rgba(0,0,0,0.7)',
-        }}>
-          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'12px'}}>
-            <span style={{fontSize:'13px',fontWeight:'600',color: isLight ? '#1e293b' : '#F1F5F9'}}>Version History</span>
-            <button onClick={()=>setShowVersionPanel(false)} style={{background:'none',border:'none',color: isLight ? '#94a3b8' : '#64748b',cursor:'pointer',fontSize:'18px',lineHeight:1}}>×</button>
-          </div>
-          {savedWorkflows.length === 0
-            ? <p style={{fontSize:'12px',color: isLight ? '#64748b' : '#475569',textAlign:'center',padding:'12px 0'}}>No saved versions yet</p>
-            : savedWorkflows.map(wf => (
-              <div key={wf._id} style={{
-                display:'flex',alignItems:'center',gap:'10px',
-                padding:'8px 10px',borderRadius:'8px',marginBottom:'4px',
-                background: wf._id===currentWorkflowId ? 'rgba(59,130,246,0.1)' : (isLight ? '#f8fafc' : 'rgba(30,41,59,0.4)'),
-                border: `1px solid ${wf._id===currentWorkflowId ? 'rgba(59,130,246,0.35)' : (isLight ? '#e8e4de' : '#334155')}`,
-              }}>
-                <div style={{flex:1,minWidth:0}}>
-                  <div style={{fontSize:'13px',fontWeight:'500',color: isLight ? '#1e293b' : '#F1F5F9',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{wf.name}</div>
-                  <div style={{fontSize:'11px',color: isLight ? '#64748b' : '#475569'}}>{new Date(wf.updated_at).toLocaleString()} · {wf.nodes?.length||0} nodes</div>
-                </div>
-                <button onClick={()=>{handleLoad(wf._id);setShowVersionPanel(false)}}
-                  style={{fontSize:'11px',color:'#3B82F6',background:'none',border:'none',cursor:'pointer',padding:'2px 6px',borderRadius:'5px',whiteSpace:'nowrap'}}
-                >Load</button>
-                <button onClick={()=>{handleDeleteClick(wf);setShowVersionPanel(false)}}
-                  style={{background:'none',border:'none',cursor:'pointer',color: isLight ? '#94a3b8' : '#475569',padding:'2px'}}
-                ><TrashIcon style={{width:'12px',height:'12px'}}/></button>
-              </div>
-            ))
-          }
-        </div>
+      {/* Pop-ups */}
+      {(dialog?.kind === "save" || dialog?.kind === "copy") && (
+        <SaveDialog
+          copy={dialog.kind === "copy"}
+          initialName={dialog.kind === "copy" ? `${name} (copy)` : draftName}
+          onSave={createWorkflow}
+          onClose={() => setDialog(null)}
+        />
       )}
-
-      {/* ── Google Setup Required Dialog ─────────────────────────────── */}
-      {showSetupModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50">
-          <div
-            className="p-6 rounded-2xl w-[560px] max-w-[95vw] shadow-2xl"
-            style={{border: '1px solid #E5DCD0', background: '#FFFFFF', fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)"}}>
-            <div style={{display:'flex', alignItems:'start', justifyContent:'space-between', gap:'12px', marginBottom:'14px'}}>
-              <div>
-                <h3 style={{fontSize:'18px', fontWeight:'800', margin:'0 0 4px 0', color: '#241812'}}>
-                  One-Time Google Setup Needed
-                </h3>
-                <p style={{fontSize:'13px', margin:0, color: '#736357', fontWeight:'500'}}>
-                  This workflow uses Google actions and must be connected to your account first.
-                </p>
-              </div>
-              <button
-                onClick={() => setShowSetupModal(false)}
-                style={{background:'none', border:'none', cursor:'pointer', fontSize:'22px', color: '#736357', lineHeight:1}}
-                aria-label="Close"
-              >
-                ×
-              </button>
-            </div>
-
-            <div style={{
-              background: '#F6F1EA',
-              border: '1px solid #E5DCD0',
-              borderRadius: '12px',
-              padding: '12px',
-              marginBottom: '14px',
-            }}>
-              <div style={{fontSize:'12px', fontWeight:'700', color: '#241812', marginBottom:'8px'}}>
-                Nodes requiring Google connection:
-              </div>
-              <div style={{display:'flex', flexWrap:'wrap', gap:'8px'}}>
-                {setupMissingNodes.map((node) => (
-                  <span
-                    key={`${node.id}-${node.type}`}
-                    style={{
-                      fontSize:'11px',
-                      fontWeight: '700',
-                      padding:'4px 10px',
-                      borderRadius:'999px',
-                      background:'#EDE6DC',
-                      border:'1px solid #E5DCD0',
-                      color:'#EB5E3D',
-                    }}
-                  >
-                    {node.label}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            <div style={{display:'grid', gap:'8px', marginBottom:'18px'}}>
-              <div style={{display:'flex', gap:'10px', alignItems:'start'}}>
-                <div style={{width:'20px', height:'20px', borderRadius:'50%', background:'#EB5E3D', color:'#fff', fontSize:'11px', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'700'}}>1</div>
-                <div style={{fontSize:'13px', color: '#241812', fontWeight: '500'}}>Open Settings and navigate to API Keys.</div>
-              </div>
-              <div style={{display:'flex', gap:'10px', alignItems:'start'}}>
-                <div style={{width:'20px', height:'20px', borderRadius:'50%', background:'#EB5E3D', color:'#fff', fontSize:'11px', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'700'}}>2</div>
-                <div style={{fontSize:'13px', color: '#241812', fontWeight: '500'}}>Paste your token in Google OAuth Token JSON.</div>
-              </div>
-              <div style={{display:'flex', gap:'10px', alignItems:'start'}}>
-                <div style={{width:'20px', height:'20px', borderRadius:'50%', background:'#EB5E3D', color:'#fff', fontSize:'11px', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'700'}}>3</div>
-                <div style={{fontSize:'13px', color: '#241812', fontWeight: '500'}}>Save API Keys and run this workflow again.</div>
-              </div>
-            </div>
-
-            <div style={{display:'flex', gap:'10px'}}>
-              <button
-                onClick={() => { window.location.href = '/settings' }}
-                style={{
-                  flex:1,
-                  background:'#EB5E3D',
-                  color:'#fff',
-                  border:'none',
-                  borderRadius:'10px',
-                  padding:'10px 14px',
-                  fontSize:'13px',
-                  fontWeight:'700',
-                  cursor:'pointer',
-                  boxShadow: '0 4px 14px rgba(235,94,61,0.25)',
-                }}
-              >
-                Open Settings
-              </button>
-              <button
-                onClick={() => setShowSetupModal(false)}
-                style={{
-                  flex:1,
-                  background: '#EDE6DC',
-                  border: '1px solid #E5DCD0',
-                  color: '#241812',
-                  borderRadius:'10px',
-                  padding:'10px 14px',
-                  fontSize:'13px',
-                  fontWeight:'700',
-                  cursor:'pointer',
-                }}
-              >
-                Not Now
-              </button>
-            </div>
-          </div>
-        </div>
+      {dialog?.kind === "open" && (
+        <OpenDialog
+          workflows={savedWorkflows}
+          currentId={currentWorkflowId}
+          onOpen={openWorkflow}
+          onNew={() => unlessUnsaved(startNew, "start a new workflow")}
+          onClose={() => setDialog(null)}
+        />
       )}
-
-      {/* ── Save Dialog ───────────────────────────────────────────────── */}
-      {showSaveDialog && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="p-6 rounded-2xl w-96 shadow-2xl"
-            style={{border: '1px solid #E5DCD0', background: '#FFFFFF', fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)"}}>
-            <h3 className="text-lg font-bold mb-4" style={{color: '#241812'}}>Save Workflow</h3>
-            <input
-              type="text"
-              placeholder="Enter workflow name…"
-              value={workflowName}
-              onChange={e => setWorkflowName(e.target.value)}
-              onKeyDown={e => e.key==='Enter' && handleSave()}
-              className="w-full rounded-xl px-3.5 py-2.5 mb-4 focus:outline-none"
-              style={{
-                background: '#F6F1EA',
-                border: '1px solid #E5DCD0',
-                color: '#241812',
-                fontSize: '13.5px',
-              }}
-              autoFocus
-            />
-            <div className="flex space-x-3">
-              <button onClick={handleSave} disabled={!workflowName.trim()||saving}
-                className="flex-1 text-white py-2.5 rounded-xl disabled:opacity-50 font-bold transition-all"
-                style={{background: saving ? '#D94F2F' : '#EB5E3D', boxShadow: '0 4px 14px rgba(235,94,61,0.25)'}}>
-                {saving ? 'Saving…' : 'Save'}
-              </button>
-              <button onClick={()=>setShowSaveDialog(false)}
-                className="flex-1 py-2.5 rounded-xl font-bold transition-all"
-                style={{
-                  background: '#EDE6DC',
-                  border: '1px solid #E5DCD0',
-                  color: '#241812',
-                }}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
+      {dialog?.kind === "google" && (
+        <GoogleSetupDialog
+          steps={dialog.steps}
+          unsaved={dirty}
+          onConnect={() => router.push("/settings?tab=api")}
+          onClose={() => setDialog(null)}
+        />
       )}
-
-      {/* ── Load Dialog ───────────────────────────────────────────────── */}
-      {showLoadDialog && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="p-6 rounded-2xl w-96 max-h-[80vh] overflow-y-auto shadow-2xl"
-            style={{border: '1px solid #E5DCD0', background: '#FFFFFF', fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)"}}>
-            <h3 className="text-lg font-bold mb-4" style={{color: '#241812'}}>Load Workflow</h3>
-            {savedWorkflows.length === 0
-              ? <p className="text-center py-4" style={{color: '#736357'}}>No saved workflows</p>
-              : <div className="space-y-2">
-                  {savedWorkflows.map(wf => (
-                    <div key={wf._id} className="flex items-center space-x-2">
-                      <button onClick={()=>handleLoad(wf._id)}
-                        className="flex-1 text-left p-3 rounded-xl transition-all"
-                        style={{
-                          background: '#F6F1EA',
-                          border: '1px solid #E5DCD0',
-                        }}
-                        onMouseEnter={e=>e.currentTarget.style.background='#EDE6DC'}
-                        onMouseLeave={e=>e.currentTarget.style.background='#F6F1EA'}>
-                        <div className="font-bold" style={{color: '#241812'}}>{wf.name}</div>
-                        <div className="text-xs mt-1" style={{color: '#736357', fontWeight: 500}}>
-                          {new Date(wf.updated_at).toLocaleDateString()} · {wf.nodes?.length||0} nodes
-                        </div>
-                      </button>
-                      <button onClick={()=>handleDeleteClick(wf)}
-                        className="p-2.5 rounded-xl transition-all"
-                        style={{background:'rgba(224,82,82,0.1)', color:'#E05252', border:'1px solid rgba(224,82,82,0.25)'}}
-                        onMouseEnter={e=>e.currentTarget.style.background='rgba(224,82,82,0.2)'}
-                        onMouseLeave={e=>e.currentTarget.style.background='rgba(224,82,82,0.1)'}>
-                        <TrashIcon className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-            }
-            <button onClick={()=>setShowLoadDialog(false)}
-              className="w-full mt-4 py-2.5 rounded-xl font-bold transition-all"
-              style={{
-                background: '#EDE6DC',
-                border: '1px solid #E5DCD0',
-                color: '#241812',
-              }}>
-              Close
-            </button>
-          </div>
-        </div>
+      {dialog?.kind === "discard" && (
+        <ConfirmDialog
+          title="Discard unsaved changes?"
+          text={`Your latest changes to "${name}" are not saved. They are lost if you ${dialog.what}.`}
+          action="Discard changes"
+          onConfirm={async () => { setDialog(null); await dialog.then() }}
+          onClose={() => setDialog(null)}
+        />
       )}
-
-      {/* ── Delete Confirmation ───────────────────────────────────────── */}
-      {showDeleteDialog && workflowToDelete && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="p-6 rounded-2xl w-96 shadow-2xl"
-            style={{border: '1px solid #E5DCD0', background: '#FFFFFF', fontFamily: "var(--font-space-grotesk, system-ui, sans-serif)"}}>
-            <h3 className="text-lg font-bold mb-4" style={{color: '#241812'}}>Delete Workflow</h3>
-            <p className="mb-2" style={{color: '#736357'}}>
-              Are you sure you want to delete "<span className="font-bold" style={{color: '#241812'}}>{workflowToDelete.name}</span>"?
-            </p>
-            <p className="text-xs mb-6" style={{color: '#A3968B'}}>This action cannot be undone.</p>
-            <div className="flex space-x-3">
-              <button onClick={handleDeleteConfirm} disabled={deleting}
-                className="flex-1 text-white py-2.5 rounded-xl disabled:opacity-50 font-bold transition-all"
-                style={{background:'#E05252', boxShadow: '0 4px 14px rgba(224,82,82,0.25)'}}
-                onMouseEnter={e=>e.currentTarget.style.background='#C53030'}
-                onMouseLeave={e=>e.currentTarget.style.background='#E05252'}>
-                {deleting ? 'Deleting…' : 'Delete'}
-              </button>
-              <button onClick={()=>{setShowDeleteDialog(false);setWorkflowToDelete(null)}}
-                className="flex-1 py-2.5 rounded-xl font-bold transition-all"
-                style={{
-                  background: '#EDE6DC',
-                  border: '1px solid #E5DCD0',
-                  color: '#241812',
-                }}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
+      {dialog?.kind === "stop" && (
+        <ConfirmDialog
+          title="Stop this workflow?"
+          text="Its schedules and email listeners turn off. You can run it again at any time."
+          action="Stop workflow"
+          icon={<StopIcon className="h-5 w-5" />}
+          onConfirm={stopRun}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === "delete" && (
+        <ConfirmDialog
+          title={`Delete "${name}"?`}
+          text="The workflow and its schedules are removed and the canvas is cleared. This cannot be undone."
+          action="Delete workflow"
+          onConfirm={removeWorkflow}
+          onClose={() => setDialog(null)}
+        />
       )}
     </div>
   )
 }
-

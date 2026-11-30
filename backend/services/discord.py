@@ -13,15 +13,15 @@ async def send_discord_message(webhook_url: str, content: str, embeds: Optional[
         payload = {
             "content": content[:2000] if content else ""  # Discord has 2000 char limit
         }
-        
+
         # Add embeds if provided
         if embeds:
             payload["embeds"] = embeds
-        
+
         headers = {
             "Content-Type": "application/json"
         }
-        
+
         async with httpx.AsyncClient() as client:
             response = await client.post(
                 webhook_url,
@@ -30,9 +30,9 @@ async def send_discord_message(webhook_url: str, content: str, embeds: Optional[
                 timeout=30.0
             )
             response.raise_for_status()
-        
+
         return {"success": True, "message": "Message sent to Discord successfully"}
-    
+
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 404:
             return {"error": "Discord webhook not found. Please check the webhook URL."}
@@ -50,59 +50,57 @@ async def run_discord_node(discord_data: Dict[str, Any]) -> str:
         message = discord_data.get("message", "")
         username = discord_data.get("username", "AutoFlow Bot")
         embeds = discord_data.get("embeds", [])
-        
-        # Use environment webhook if none provided
-        if not webhook_url:
-            webhook_url = os.getenv("SOCIAL_MEDIA_TEST_WEBHOOK", "")
-        
+
+
         if not webhook_url:
             return "Error: Discord webhook URL not configured"
-        
+
         print(f"🎮 Sending Discord message to webhook")
         print(f"📝 Message: {message[:100]}..." if message else "📝 Message: (embeds only)")
         print(f"🔗 Webhook: {webhook_url[:50]}...")
-        
+
         # Prepare payload
         payload = {
             "username": username,
             "avatar_url": "https://i.imgur.com/4M34hi2.png"  # AutoFlow bot avatar
         }
-        
+
         # Add message content if provided
         if message:
             payload["content"] = message
-        
+
         # Add embeds if provided
         if embeds:
             payload["embeds"] = embeds[:10]  # Discord limit is 10 embeds
             print(f"📊 Sending {len(embeds)} embed(s)")
-        
+
         # If no message and no embeds, send default message
         if not message and not embeds:
             payload["content"] = "🤖 AutoFlow workflow completed successfully!"
-        
+
         # Use aiohttp for async request with timeout
         timeout = aiohttp.ClientTimeout(total=10)
-        
+
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(webhook_url, json=payload) as response:
-                if response.status == 204:
+                # 204 normally, 200 when the address asks Discord to wait for the message
+                if 200 <= response.status < 300:
                     print("✅ Discord message sent successfully!")
                     return "Discord message sent successfully"
                 else:
                     error_text = await response.text()
                     print(f"❌ Discord webhook failed: {response.status} - {error_text}")
-                    return f"Discord webhook failed: {response.status}"
-    
+                    return f"Error: Discord webhook failed: {response.status}"
+
     except asyncio.TimeoutError:
         print(f"❌ Discord webhook timeout")
-        return "Discord webhook timeout: Request timed out after 10 seconds"
+        return "Error: Discord did not answer within 10 seconds"
     except aiohttp.ClientError as e:
         print(f"❌ Discord client error: {str(e)}")
-        return f"Discord client error: {str(e)}"
+        return f"Error: Discord client error: {str(e)}"
     except Exception as e:
         print(f"❌ Discord webhook failed: {str(e)}")
-        return f"Discord webhook failed: {str(e)}"
+        return f"Error: Discord webhook failed: {str(e)}"
 
 def validate_discord_webhook(webhook_url: str) -> bool:
     """Validate if the URL is a valid Discord webhook URL"""
@@ -113,14 +111,14 @@ async def test_discord_webhook(webhook_url: str) -> Dict[str, Any]:
     """Test if Discord webhook is working"""
     if not validate_discord_webhook(webhook_url):
         return {"success": False, "error": "Invalid Discord webhook URL format"}
-    
+
     test_message = "🎉 AutoFlow Discord integration test - This webhook is working!"
-    
+
     result = await send_discord_message(
         webhook_url=webhook_url,
         content=test_message
     )
-    
+
     return result
 
 async def quick_discord_test(webhook_url: str = None):
@@ -129,24 +127,24 @@ async def quick_discord_test(webhook_url: str = None):
         print("❌ Please provide a Discord webhook URL")
         print("Usage: await quick_discord_test('YOUR_WEBHOOK_URL')")
         return
-    
+
     print("🧪 Testing Discord webhook...")
-    
+
     # Test 1: Validate URL format
     if not validate_discord_webhook(webhook_url):
         print("❌ Invalid Discord webhook URL format")
         return
-    
+
     print("✅ Webhook URL format is valid")
-    
+
     # Test 2: Send test message
     result = await test_discord_webhook(webhook_url)
-    
+
     if result.get("success"):
         print("✅ Discord webhook is working! Check your Discord channel.")
     else:
         print(f"❌ Test failed: {result.get('error', 'Unknown error')}")
-    
+
     return result
 
 # HOW TO USE AND TEST DISCORD SERVICE:
@@ -164,7 +162,7 @@ async def quick_discord_test(webhook_url: str = None):
    # Quick test in Python console
    import asyncio
    from services.discord import quick_discord_test
-   
+
    webhook_url = "https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN"
    asyncio.run(quick_discord_test(webhook_url))
    ```
@@ -176,7 +174,7 @@ async def quick_discord_test(webhook_url: str = None):
        webhook_url="YOUR_WEBHOOK_URL",
        content="Hello from AutoFlow!"
    )
-   
+
    # With embeds
    embed = {
        "title": "🚨 Alert",

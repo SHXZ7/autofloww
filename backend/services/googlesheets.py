@@ -1,7 +1,7 @@
 from __future__ import print_function
 import os
 import json
-from typing import List, Any, Optional
+from typing import List, Any, Optional, Dict
 
 # Try to import Google Sheets dependencies
 try:
@@ -28,31 +28,37 @@ def _allow_server_fallback() -> bool:
 
 
 def write_to_sheet(
-    spreadsheet_id: str,
-    range_name: str,
-    values: List[List[Any]],
+    spreadsheet_id: Optional[str] = None,
+    range_name: Optional[str] = "Sheet1!A1",
+    values: Optional[List[List[Any]]] = None,
     token_json: Optional[str] = None,
 ) -> str:
-    """Write data to Google Sheets"""
+    """Write data to Google Sheets with automatic discovery, creation, and row appending."""
     if not GOOGLE_AVAILABLE:
         return "Error: Google Sheets API not available. Install with: pip install google-api-python-client google-auth google-auth-oauthlib"
     
+    if not values:
+        values = [["AutoFlow Execution", "Completed successfully"]]
+    
+    # Ensure values is a 2D array
+    if isinstance(values, list) and values and not isinstance(values[0], list):
+        values = [values]
+
     try:
-        # Use the same token file as file upload for consistency
-        SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
+        SCOPES = [
+            'https://www.googleapis.com/auth/spreadsheets',
+            'https://www.googleapis.com/auth/drive.file'
+        ]
         backend_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
         TOKEN_FILE = os.path.join(backend_root, "sheets_token.json")
         CREDENTIALS_FILE = os.path.join(backend_root, "credentials.json")
-        
-        print(f"📊 Writing to Google Sheet: {spreadsheet_id}")
-        print(f"📋 Range: {range_name}")
-        print(f"📝 Data rows: {len(values)}")
         
         creds = None
         if token_json:
             try:
                 token_data = json.loads(token_json) if isinstance(token_json, str) else token_json
-                creds = Credentials.from_authorized_user_info(token_data, SCOPES)
+                token_scopes = token_data.get("scopes") or SCOPES
+                creds = Credentials.from_authorized_user_info(token_data, token_scopes)
                 print("Loaded user Google token from API keys")
             except Exception as e:
                 return f"Error: Invalid user Google token JSON: {str(e)}"
@@ -91,51 +97,170 @@ def write_to_sheet(
         
         print("Building Sheets service...")
         service = build('sheets', 'v4', credentials=creds)
-        
-        # Prepare the request body
-        body = {
-            'values': values
-        }
-        
-        print("Writing data to sheet...")
-        result = service.spreadsheets().values().update(
-            spreadsheetId=spreadsheet_id,
-            range=range_name,
-            valueInputOption='RAW',
-            body=body
+
+        # Clean spreadsheet ID
+        target_id = (spreadsheet_id or "").strip()
+        if target_id and "/" in target_id:
+            # If user pasted a full Google Sheets URL
+            parts = target_id.split("/d/")
+            if len(parts) > 1:
+                target_id = parts[1].split("/")[0]
+
+        if not target_id or target_id.lower() in {"auto", "autoflow", "default", "none"}:
+            target_id = None
+
+        # 1. AUTO-DISCOVERY: Check for an existing 'AutoFlow' spreadsheet via Drive
+        if not target_id:
+            print("🔍 No spreadsheet ID provided; searching for existing AutoFlow spreadsheet in Google Drive...")
+            try:
+                drive_service = build('drive', 'v3', credentials=creds)
+                query = "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false and name contains 'AutoFlow'"
+                drive_res = drive_service.files().list(
+                    q=query,
+                    spaces='drive',
+                    fields='files(id, name, webViewLink)',
+                    pageSize=5
+                ).execute()
+                drive_files = drive_res.get('files', [])
+                if drive_files:
+                    target_id = drive_files[0]['id']
+                    found_name = drive_files[0].get('name', 'AutoFlow Automations')
+                    print(f"✨ Auto-discovered existing Google Sheet: '{found_name}' (ID: {target_id})")
+            except Exception as drive_err:
+                print(f"ℹ️ Drive search notice: {drive_err}")
+
+        # 2. AUTO-CREATION: If no existing spreadsheet, create 'AutoFlow Automations'
+        if not target_id:
+            print("✨ Creating new 'AutoFlow Automations' Google Sheet automatically...")
+            new_sheet_body = {
+                'properties': {
+                    'title': 'AutoFlow Automations'
+                },
+                'sheets': [
+                    {
+                        'properties': {
+                            'title': 'Sheet1',
+                            'gridProperties': {
+                                'frozenRowCount': 1
+                            }
+                        }
+                    }
+                ]
+            }
+            new_sheet = service.spreadsheets().create(body=new_sheet_body).execute()
+            target_id = new_sheet['spreadsheetId']
+            created_url = new_sheet.get('spreadsheetUrl', f"https://docs.google.com/spreadsheets/d/{target_id}")
+            print(f"✅ Created new Google Sheet: {created_url}")
+
+        spreadsheet_url = f"https://docs.google.com/spreadsheets/d/{target_id}"
+
+        target_range = range_name or "Sheet1!A1"
+        if "!" in target_range:
+            sheet_tab = target_range.split("!")[0]
+        else:
+            sheet_tab = "Sheet1"
+
+        # 3. Check existing data to prevent duplicate header rows & duplicate data rows
+        existing_rows = []
+        try:
+            head_res = service.spreadsheets().values().get(
+                spreadsheetId=target_id,
+                range=f"{sheet_tab}!A:Z"
+            ).execute()
+            existing_rows = head_res.get('values', [])
+        except Exception as head_err:
+            print(f"Notice reading existing data: {head_err}")
+
+        existing_headers = [existing_rows[0]] if existing_rows else []
+
+        rows_to_append = values
+        if existing_headers and len(existing_headers) > 0 and len(values) > 1:
+            # If the sheet already has a header row, and values has [headers, data_row],
+            # skip the header row so we append clean data only
+            first_row_strings = [str(x).strip().lower() for x in values[0]]
+            existing_strings = [str(x).strip().lower() for x in existing_headers[0]]
+            if first_row_strings == existing_strings or any(k in first_row_strings for k in ["from", "vendor", "invoice", "date", "total", "amount", "subject", "message id"]):
+                rows_to_append = values[1:]
+        elif existing_headers and len(values) == 1:
+            first_row_strings = [str(x).strip().lower() for x in values[0]]
+            existing_strings = [str(x).strip().lower() for x in existing_headers[0]]
+            if first_row_strings == existing_strings:
+                rows_to_append = []
+
+        # Deduplication against existing data in the sheet:
+        if existing_rows and rows_to_append:
+            id_col_idx = None
+            if existing_headers and len(existing_headers[0]) > 0:
+                for idx, col_name in enumerate(existing_headers[0]):
+                    col_clean = str(col_name).strip().lower().replace("_", " ")
+                    if col_clean in {"message id", "id", "email id"}:
+                        id_col_idx = idx
+                        break
+
+            existing_ids = set()
+            if id_col_idx is not None:
+                for r in existing_rows[1:]:
+                    if len(r) > id_col_idx and str(r[id_col_idx]).strip():
+                        existing_ids.add(str(r[id_col_idx]).strip())
+
+            existing_signatures = {
+                tuple(str(cell).strip() for cell in r)
+                for r in existing_rows
+                if r
+            }
+
+            clean_rows = []
+            for row in rows_to_append:
+                row_sig = tuple(str(cell).strip() for cell in row)
+                if row_sig in existing_signatures:
+                    continue
+                if id_col_idx is not None and len(row) > id_col_idx:
+                    row_id = str(row[id_col_idx]).strip()
+                    if row_id and row_id in existing_ids:
+                        continue
+                clean_rows.append(row)
+
+            if not clean_rows:
+                print(f"✨ Skipping append: all row(s) already exist in Google Sheet {target_id}")
+                return f"Google Sheets: No new rows appended (all rows already exist in sheet: {spreadsheet_url})"
+
+            rows_to_append = clean_rows
+
+        if not rows_to_append:
+            return f"Google Sheets: No new rows to append. Sheet: {spreadsheet_url}"
+
+        print(f"📊 Appending {len(rows_to_append)} row(s) to Google Sheet: {target_id}")
+        append_result = service.spreadsheets().values().append(
+            spreadsheetId=target_id,
+            range=f"{sheet_tab}!A1",
+            valueInputOption='USER_ENTERED',
+            insertDataOption='INSERT_ROWS',
+            body={'values': rows_to_append}
         ).execute()
-        
-        updated_cells = result.get('updatedCells', 0)
-        print(f"✅ Successfully updated {updated_cells} cells in Google Sheets")
-        
-        return f"Google Sheets updated successfully. {updated_cells} cells updated."
+
+        updates = append_result.get('updates', {})
+        updated_rows = updates.get('updatedRows', len(rows_to_append))
+        print(f"✅ Successfully appended {updated_rows} row(s) to Google Sheet: {spreadsheet_url}")
+
+        return f"Google Sheets updated successfully. Appended {updated_rows} row(s) to spreadsheet: {spreadsheet_url}"
         
     except Exception as e:
-        error_msg = f"Google Sheets write failed: {str(e)}"
+        error_msg = f"Error: Google Sheets write failed: {str(e)}"
         print(f"❌ {error_msg}")
         return error_msg
 
-async def run_google_sheets_node(node_data):
-    """Run Google Sheets node"""
+
+async def run_google_sheets_node(node_data: Dict[str, Any]) -> str:
+    """Run Google Sheets node with auto-discovery and auto-creation support."""
     try:
         spreadsheet_id = node_data.get("spreadsheet_id", "")
         range_name = node_data.get("range", "Sheet1!A1")
         values = node_data.get("values", [])
         
-        if not spreadsheet_id:
-            return "Error: Spreadsheet ID is required"
-        
-        if not values:
-            return "Error: No data provided to write to sheet"
-        
-        # Ensure values is a 2D array
-        if isinstance(values, list) and values and not isinstance(values[0], list):
-            values = [values]  # Convert 1D to 2D
-        
         result = write_to_sheet(
-            spreadsheet_id,
-            range_name,
-            values,
+            spreadsheet_id=spreadsheet_id,
+            range_name=range_name,
+            values=values,
             token_json=node_data.get("google_token_json"),
         )
         return result

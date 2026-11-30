@@ -23,6 +23,7 @@ async def save_workflow(user_id: str, workflow_name: str, nodes: List[Dict], edg
             "created_at": datetime.utcnow(),
             "updated_at": datetime.utcnow(),
             "is_active": True,
+            "status": "idle",
             "execution_count": 0,
             "last_executed": None
         }
@@ -69,28 +70,31 @@ async def get_user_workflows(user_id: str) -> List[Dict[str, Any]]:
         print(f"❌ Error getting user workflows: {str(e)}")
         return []
 
-async def update_workflow(workflow_id: str, nodes: List[Dict], edges: List[Dict]) -> bool:
-    """Update an existing workflow"""
+async def update_workflow(
+    workflow_id: str,
+    user_id: str,
+    nodes: List[Dict],
+    edges: List[Dict],
+    name: Optional[str] = None,
+) -> bool:
+    """Update an existing workflow that belongs to this user. The name changes only if given."""
     try:
         database = get_database()
         workflows_collection = database.workflows
-        
+
         # Handle both MongoDB ObjectId and in-memory string ID
         if db.in_memory_mode:
-            query = {"_id": workflow_id}
+            query = {"_id": workflow_id, "user_id": user_id}
         else:
-            query = {"_id": ObjectId(workflow_id)}
-        
-        result = await workflows_collection.update_one(
-            query,
-            {
-                "$set": {
-                    "nodes": nodes,
-                    "edges": edges,
-                    "updated_at": datetime.utcnow()
-                }
-            }
-        )
+            if not ObjectId.is_valid(workflow_id):
+                print(f"Invalid workflow ID format: {workflow_id}")
+                return False
+            query = {"_id": ObjectId(workflow_id), "user_id": ObjectId(user_id)}
+
+        changes = {"nodes": nodes, "edges": edges, "updated_at": datetime.utcnow()}
+        if name:
+            changes["name"] = name
+        result = await workflows_collection.update_one(query, {"$set": changes})
         
         return result.modified_count > 0
         
@@ -153,24 +157,25 @@ async def hard_delete_workflow(workflow_id: str, user_id: str) -> bool:
         # Handle both MongoDB ObjectId and in-memory string ID
         if db.in_memory_mode:
             workflow_query = {"_id": workflow_id, "user_id": user_id}
-            exec_query = {"workflow_id": workflow_id}
+            exec_query = {"workflow_id": workflow_id, "user_id": user_id}
         else:
             if not ObjectId.is_valid(workflow_id):
                 return False
             workflow_query = {"_id": ObjectId(workflow_id), "user_id": ObjectId(user_id)}
-            exec_query = {"workflow_id": ObjectId(workflow_id)}
-        
+            exec_query = {"workflow_id": ObjectId(workflow_id), "user_id": ObjectId(user_id)}
+
         # Delete workflow
         workflow_result = await workflows_collection.delete_one(workflow_query)
-        
+
+        # Nothing else may be touched unless the workflow was this user's
+        if workflow_result.deleted_count == 0:
+            return False
+
         # Delete execution history
         execution_result = await executions_collection.delete_many(exec_query)
-        
-        if workflow_result.deleted_count > 0:
-            print(f"✅ Workflow permanently deleted: {workflow_id} (executions: {execution_result.deleted_count})")
-            return True
-        else:
-            return False
+
+        print(f"✅ Workflow permanently deleted: {workflow_id} (executions: {execution_result.deleted_count})")
+        return True
         
     except Exception as e:
         print(f"❌ Error permanently deleting workflow: {str(e)}")

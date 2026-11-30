@@ -1,379 +1,179 @@
+# AutoFlow
 
-# 🚀 AutoFlow - Visual Workflow Automation Platform
+**Build automations by describing them, or by connecting steps on a canvas.**
 
-<div align="center">
+AutoFlow is a visual workflow builder. Describe what you want in plain language ("when an invoice email arrives, pull out the total and add it to my sheet") and AutoFlow drafts the steps. You check the draft, add it to the canvas, adjust any step, and run it. Workflows can start on a timetable, when new email arrives, or when another app calls a webhook.
 
-![AutoFlow Logo](https://img.shields.io/badge/AutoFlow-Visual_Workflow_Automation-blue?style=for-the-badge&logo=data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTEyIDJMMTMuMDkgOC4yNkwyMCA9TDEzLjA5IDE1Ljc0TDEyIDIyTDEwLjkxIDE1Ljc0TDQgOUwxMC45MSA4LjI2TDEyIDJaIiBmaWxsPSIjMDBENEZGIi8+Cjwvc3ZnPgo=)
-
-**Build powerful workflows visually. No code required.**
-
-[![GitHub](https://img.shields.io/badge/GitHub-Repository-black?style=flat-square&logo=github)](https://github.com/SHXZ7/autofloww.git)
-[![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.0.0-blue?style=flat-square)](package.json)
-
-[🌟 Features](#features) • [🚀 Quick Start](#quick-start) • [📖 Documentation](#documentation) • [🤝 Contributing](#contributing)
-
-</div>
+[Repository](https://github.com/SHXZ7/autofloww) · [Report a bug](https://github.com/SHXZ7/autofloww/issues)
 
 ---
 
-## 📋 Table of Contents
+## Contents
 
-- [Overview](#overview)
-- [Latest Updates (April 2026)](#-latest-updates-april-2026)
-- [Features](#features)
-- [Architecture](#architecture)
-- [Quick Start](#quick-start)
-- [Installation](#installation)
+- [What it can do](#what-it-can-do)
+- [Steps you can use](#steps-you-can-use)
+- [How it is built](#how-it-is-built)
+- [Running it locally](#running-it-locally)
 - [Configuration](#configuration)
-- [Usage Guide](#usage-guide)
-- [API Documentation](#api-documentation)
-- [Workflow Components](#workflow-components)
-- [Examples](#examples)
+- [Tests](#tests)
 - [Deployment](#deployment)
-- [Contributing](#contributing)
+- [Project layout](#project-layout)
+- [Recent changes](#recent-changes)
 - [Troubleshooting](#troubleshooting)
-- [License](#license)
 
-## 🎯 Overview
+## What it can do
 
-AutoFlow is a powerful visual workflow automation platform that enables users to create sophisticated automation workflows using a drag-and-drop interface. Connect AI models, automate communications, process documents, and integrate with various services - all without writing code.
+- **Text to workflow.** Describe an automation and get a draft. The draft shows each step and what it will do, and nothing runs until you add it to the canvas. You can remove steps or ask for changes first.
+- **Visual editor.** Add steps from the left panel, connect them, and edit each one in a side panel with plain-language forms. Steps are checked as you go, and the top bar shows whether the workflow is saved, live or has problems.
+- **Triggers.** Run on a timetable (cron), when matching mail arrives in Gmail, or when another app sends a request to the workflow's own webhook address.
+- **Run results.** Every step reports what happened: done, skipped, or the error it hit. Results show on the canvas, in the list view and in Run history.
+- **Templates.** Ready-made workflows for common jobs, such as invoice logging, daily digests and incident triage.
+- **Your own accounts.** Each user connects their own Google account and adds their own API keys in Settings. Keys are stored encrypted.
+- **Phone friendly.** Every page, including the editor, works on a phone.
 
-## 🔄 Latest Updates (April 2026)
+## Steps you can use
 
-### Mobile UX Improvements
-- **Main app mobile optimization** across builder pages (`/`, `/workflows`, `/templates`, `/runs`, `/settings`, `/integrations`)
-- **Unified mobile bottom navigation** component with consistent sizing, placement, and active state behavior
-- **5-item mobile nav** (Integrations removed from mobile quick nav)
-- **Improved control placement** for flow actions and zoom controls to prevent overlap on small screens
+| Group | Steps |
+| --- | --- |
+| Start the workflow | Schedule, Webhook, Gmail trigger |
+| AI | AI model (GPT, Claude, Gemini, Llama, Mistral, via your keys or OpenRouter/Groq), Image (OpenAI or Stability) |
+| Send a message | Email, Slack, Discord, WhatsApp, Social post (X and LinkedIn) |
+| Data and files | Google Sheets, Google Drive, Notion, Airtable, Document reader, Report (PDF/HTML) |
+| Other | API request (any web address), Delay (up to 2 minutes) |
 
-### Settings & Profile Modal (Mobile)
-- Reworked into a compact mobile-friendly modal layout
-- Added a **left icon rail** for quick section switching on mobile
-- Reduced spacing/typography/input density for iPhone-size displays
-- Added **mobile logout action** in settings flow
-- Fixed modal clipping/overlap behavior above bottom navigation
+Each step passes its output to the next, so an AI step can summarise an email and a later step can post the summary.
 
-### Auth Pages (Mobile)
-- Login and Signup containers reduced for smaller screens
-- Tighter mobile form spacing and typography
-- Improved mobile scroll behavior to avoid clipped content
-- Desktop layout remains unchanged (`md` and above)
+Not supported yet: Instagram posting, and delays longer than 2 minutes.
 
-### Frontend/Backend Connectivity
-- Frontend API base URL fallbacks were aligned to current LAN backend usage (`172.20.10.2:8000`) where configured
-- Existing environment-variable-based configuration (`NEXT_PUBLIC_API_URL`) remains supported
+## How it is built
 
-### Text-to-Workflow
-- Added support for **Text-to-Workflow** creation flow
-- Users can describe automation in plain language and quickly convert it into a structured workflow draft
-- Designed to speed up first-time workflow creation before manual node fine-tuning
+**Frontend** (`frontend/`)
+- Next.js 16 (app router), React 19, Tailwind CSS v4
+- React Flow for the canvas, Zustand for state
+- Heroicons and Lucide icons
 
-### 🌟 Key Highlights
+**Backend** (`backend/`)
+- FastAPI with Pydantic
+- MongoDB through Motor, with an in-memory fallback for local work and tests
+- APScheduler for timetables and Gmail polling
+- networkx to run steps in order
+- JWT sign-in; API keys encrypted at rest
 
-- **Visual Workflow Builder**: Intuitive drag-and-drop interface powered by React Flow
-- **Text-to-Workflow Generation**: Build workflow drafts from natural language prompts
-- **AI Integration**: Connect GPT-4, Claude, Gemini, Llama, and other AI models
-- **Multi-Channel Communication**: Email, Discord, SMS, social media automation
-- **Document Processing**: Advanced PDF, Excel, and document parsing capabilities
-- **Real-Time Execution**: Live workflow monitoring with visual feedback
-- **Enterprise Security**: JWT authentication, encrypted credentials, role-based access
-- **Scalable Architecture**: FastAPI backend with MongoDB for enterprise workloads
+## Running it locally
 
-## ✨ Features
-
-### 🤖 AI-Powered Automation
-- **Multiple AI Models**: GPT-4, Claude, Gemini, Llama, Mistral support
-- **Text-to-Workflow**: Convert plain-text automation requirements into editable workflow structures
-- **Context-Aware Processing**: Smart data flow between workflow nodes
-- **Custom Prompts**: Dynamic prompt generation with workflow context
-- **Model Switching**: Easy switching between different AI providers
-
-### 💬 Communication Automation
-- **Email Integration**: Rich HTML emails with attachments and AI content
-- **Discord Bot**: Advanced Discord webhooks with embeds and formatting
-- **SMS/WhatsApp**: Twilio integration for mobile messaging
-- **Social Media**: Automated posting across multiple platforms
-
-### 🔗 System Integrations
-- **Google Workspace**: Sheets, Drive, and document processing
-- **File Management**: Upload, download, and process various file formats
-- **Webhooks**: Custom webhook triggers and responses
-- **API Integrations**: Extensible API connector framework
-
-### 📊 Advanced Capabilities
-- **Document Intelligence**: PDF, Excel, Word document parsing and analysis
-- **Image Generation**: AI-powered image creation with DALL-E and Stable Diffusion
-- **Report Generation**: Automated PDF and HTML report creation
-- **Scheduling**: Cron-based workflow scheduling and automation
-- **Data Processing**: Advanced data transformation and analysis tools
-
-## 🏗️ Architecture
-
-### Technology Stack
-
-**Frontend**
-- React 18 with Next.js 13+
-- Tailwind CSS for styling
-- React Flow for visual workflow builder
-- Zustand for state management
-- Heroicons for UI icons
-
-**Backend**
-- FastAPI (Python) for high-performance API
-- MongoDB for data persistence
-- JWT for authentication
-- APScheduler for workflow scheduling
-- Pydantic for data validation
-
-**Integrations**
-- OpenAI GPT-4, Claude, Gemini
-- Google Workspace APIs
-- Twilio for SMS/WhatsApp
-- Discord Webhooks
-- Various AI model providers
-
-## 🚀 Quick Start
-
-### Prerequisites
-
-- Node.js 18+ and npm/yarn
-- Python 3.10+
-- MongoDB (local or cloud)
-- Git
-
-### 1-Minute Setup
+You need Node.js 20+, Python 3.11 and, optionally, MongoDB. Without MongoDB the backend uses an in-memory database, which is lost on restart.
 
 ```bash
-# Clone the repository
 git clone https://github.com/SHXZ7/autofloww.git
 cd autofloww
 
-# Setup backend
-cd backend
+# Backend, from the repository root
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+source venv/bin/activate      # Windows: venv\Scripts\activate
 pip install -r requirements.txt
+uvicorn app:app --reload --reload-dir backend --port 8000
 
-# Setup frontend
-cd ../frontend
-npm install
-
-# Start development servers
-# Terminal 1 (Backend)
-uvicorn backend.app.main:app --reload --port 8000
-
-# Terminal 2 (Frontend)
-cd frontend && npm run dev
-```
-
-Visit `http://localhost:3000` to access AutoFlow.
-
-If you are testing on a phone in the same network, open:
-- `http://<your-machine-ip>:3000`
-
-## 🛠️ Installation
-
-### Development Environment
-
-#### Backend Setup
-
-1. **Create Virtual Environment**
-```bash
-cd backend
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-```
-
-2. **Install Dependencies**
-```bash
-pip install -r requirements.txt
-```
-
-3. **Environment Configuration**
-```bash
-cp .env.example .env
-# Edit .env with your configuration
-```
-
-4. **Start Backend Server**
-```bash
-uvicorn backend.app.main:app --reload --port 8000
-```
-
-#### Frontend Setup
-
-1. **Install Dependencies**
-```bash
+# Frontend, in a second terminal
 cd frontend
 npm install
-```
-
-2. **Environment Configuration**
-```bash
-cp .env.local.example .env.local
-# Edit .env.local with your configuration
-```
-
-3. **Start Development Server**
-```bash
 npm run dev
 ```
 
-## 📖 Usage Guide
+Open `http://localhost:3000`, create an account and build a workflow. The API docs are at `http://localhost:8000/docs`.
 
-### Creating Your First Workflow
+## Configuration
 
-1. **Access Workflow Builder**
-   - Navigate to `/` after logging in
-   - Click "Create New Workflow"
+Put backend settings in `backend/.env` (it is git-ignored). The main ones:
 
-2. **Add Workflow Nodes**
-   - Drag components from the sidebar
-   - Connect nodes with edges
-   - Configure node parameters
+| Variable | What it does |
+| --- | --- |
+| `MONGODB_URL`, `DATABASE_NAME` | Database connection. Leave out, or set `FORCE_IN_MEMORY_DB=1`, to use the in-memory database |
+| `SECRET_KEY` | Signs sign-in tokens and webhook addresses. **Use a long, stable value in production**: changing it invalidates sessions and webhook addresses |
+| `API_KEY_ENCRYPTION_KEY` | Encrypts the API keys users save in Settings |
+| `APP_ENV` | Set to `production` when deployed. Then the server's own AI keys are not used for users' workflows, unless `ALLOW_SERVER_KEY_FALLBACK=1` |
+| `FRONTEND_URL`, `FRONTEND_BASE_URL` | Where the frontend runs, for links and allowed origins |
+| `GOOGLE_OAUTH_REDIRECT_URI` | Callback address for connecting a Google account. The OAuth client itself goes in `backend/credentials.json` (git-ignored) |
+| `GROQ_API_KEY`, `OPENAI_API_KEY` | Server keys for drafting workflows and, outside production, for AI steps |
+| `STABILITY_API_KEY`, `HUGGINGFACE_API_KEY` | Optional image providers |
+| `RESEND_API_KEY` or `SMTP_SERVER`, `SMTP_PORT`, `EMAIL_USER`, `EMAIL_PASSWORD` | Password-reset and system email |
+| `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` | WhatsApp Cloud API |
+| `ALLOW_PRIVATE_API_TARGETS` | Set to `1` to let API and webhook steps call private or local addresses. Off by default for safety |
 
-3. **Configure Node Settings**
-   - Click on any node to open settings
-   - Set up API keys, prompts, and parameters
-   - Test individual nodes
+The frontend reads `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`), set in `frontend/.env.local`.
 
-4. **Execute Workflow**
-   - Click "Run Workflow" to execute
-   - Monitor real-time execution
-   - View results and logs
+Users add their own keys (OpenAI, Anthropic, Slack, Notion, Airtable, X, LinkedIn and others) on the Settings page, and connect Google from Settings or the setup guide.
 
-### Workflow Components Guide
+## Tests
 
-#### AI Processing Nodes
-- **GPT Node**: OpenAI GPT-4 text processing
-- **Claude Node**: Anthropic Claude AI
-- **Gemini Node**: Google Gemini AI
-- **Llama Node**: Meta Llama models
+Backend tests run every step type and every template against fake services, so they need no real accounts:
 
-#### Communication Nodes
-- **Email Node**: Send rich HTML emails
-- **Discord Node**: Send Discord messages
-- **SMS Node**: Send SMS via Twilio
-- **Social Media Node**: Multi-platform posting
-
-#### Data Processing Nodes
-- **Document Parser**: Extract text from PDFs/documents
-- **Google Sheets**: Read/write spreadsheet data
-- **File Upload**: Upload files to cloud storage
-- **Webhook**: HTTP requests and API calls
-
-#### Utility Nodes
-- **Schedule Node**: Time-based triggers
-- **Image Generation**: AI image creation
-- **Report Generator**: Automated report creation
-  
-
-## 🤝 Contributing
-
-We welcome contributions! Here's how to get started:
-
-### Development Setup
-
-1. **Fork the Repository**
 ```bash
-git clone https://github.com/your-username/autofloww.git
-cd autofloww
+cd backend
+python -B -m unittest discover -s tests -t .
 ```
 
-2. **Create Feature Branch**
+`backend/tests/e2e_server.py` runs HTTP checks against a backend started on port 8001 with the in-memory database (sign-up, saving, running, webhooks, schedules and run history). It refuses to run against port 8000.
+
+Frontend checks:
+
 ```bash
-git checkout -b feature/amazing-feature
+cd frontend
+npm run lint
+npm run build
 ```
 
-3. **Make Changes**
-- Follow existing code style
-- Add tests for new features
-- Update documentation
+## Deployment
 
-4. **Submit Pull Request**
-- Describe your changes
-- Include screenshots for UI changes
-- Ensure all tests pass
+- **Backend:** pushing to `main` deploys to Azure App Service through `.github/workflows/main_autoflow.yml`. Set `APP_ENV=production` and a stable `SECRET_KEY` there. A `Dockerfile` is also provided (it serves on port 7860).
+- **Frontend:** any Next.js host. Set `NEXT_PUBLIC_API_URL` to the backend address.
 
-### Code Style
+After changing `SECRET_KEY`, run each webhook workflow once to give it a new address.
 
-- **Python**: Follow PEP 8, use Black formatter
-- **JavaScript**: Follow Prettier configuration
-- **Commits**: Use conventional commit messages
+## Project layout
 
-### Adding New Node Types
-
-1. **Backend Integration**
-```python
-# services/your_service.py
-async def run_your_node(node_data: Dict[str, Any]) -> str:
-    # Implementation
-    return "Success"
+```
+app.py                   Entry point (uvicorn app:app)
+requirements.txt         Installs backend/requirements.txt
+backend/
+  app/main.py            API routes, webhooks, schedules, run history
+  app/core/runner.py     Runs a workflow step by step
+  app/database/          MongoDB and in-memory database
+  app/prompts/           Prompts for drafting workflows
+  services/              One module per service (Gmail, Sheets, Slack, ...)
+  tests/                 Unit tests and the end-to-end check
+frontend/
+  app/                   Pages: editor (/), workflows, templates, runs, integrations, settings, auth
+  components/editor/     Step panel, step forms, dialogs
+  components/shell/      Shared page layout, toolbar, dialogs
+  components/AIChatBar.jsx, AgentStreamView.tsx   Text-to-workflow and draft review
+  lib/                   Step types, templates, draft helpers
+  stores/flowStore.js    Editor state
 ```
 
-2. **Frontend Component**
-```jsx
-// components/nodes/YourNode.jsx
-export default function YourNode({ data, onUpdate }) {
-    // Node UI implementation
-}
-```
+## Recent changes
 
-3. **Register Node Type**
-```python
-# Update NODE_TYPES in core/runner.py
-```
+**November 2026**
+- New design across the app: warm cream background, white cards, coral accents, new logo and typography.
+- New homepage with a scroll-driven hero video, and redesigned sign-in, sign-up and password-reset pages.
+- Setup guide for new accounts: connect Google, build a first workflow, run it once.
+- Editor redesign: step side panel with plain-language forms, step checks, saved and live status, run results on each step.
+- Redesigned Settings, Integrations, Templates, Workflows and Runs pages.
+- AI draft review: the draft shows each step honestly before it is added, with step icons, and no longer asks for a webhook address.
+- Webhook steps get a secret address from the server, and calls to it run the workflow and are saved in Run history.
+- Scheduled and Gmail-triggered runs are recorded in Run history.
+- Fixes so every step either does its job or reports a clear error (no more silent "prepared" results), plus safer handling of user keys and private addresses.
+- Backend test suite covering every step and template.
 
-## 🐛 Troubleshooting
+## Troubleshooting
 
-### Common Issues
+- **A step fails with a missing key:** add the key for that service in Settings. In production the server's own keys are not used for your workflows.
+- **Google steps fail:** connect your Google account in Settings, then run again.
+- **A webhook address stopped working:** run the workflow once to get a fresh address. This happens after `SECRET_KEY` changes.
+- **An API step is blocked:** private and local addresses are refused unless `ALLOW_PRIVATE_API_TARGETS=1`.
+- **Frontend cannot reach the backend:** check `NEXT_PUBLIC_API_URL` and that the backend allows the frontend's origin.
 
-#### Backend Won't Start
-```bash
-# Check Python version
-python --version  # Should be 3.10+
+## Acknowledgements
 
-# Check dependencies
-pip install -r requirements.txt
+React Flow, FastAPI, MongoDB, Next.js and Tailwind CSS.
 
-# Check MongoDB connection
-python -c "import pymongo; print('MongoDB OK')"
-```
-
-#### Frontend Build Errors
-```bash
-# Clear cache
-rm -rf node_modules package-lock.json
-npm install
-
-# Check Node version
-node --version  # Should be 18+
-```
-
-#### Workflow Execution Fails
-1. Check API keys in user settings
-2. Verify node configuration
-3. Check execution logs in dashboard
-4. Ensure proper data flow between nodes
-
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgments
-
-- **React Flow** - For the amazing workflow visualization library
-- **FastAPI** - For the high-performance Python web framework
-- **MongoDB** - For flexible document storage
-- **OpenAI** - For powerful AI model integration
-- **Tailwind CSS** - For beautiful, utility-first styling
-
-<div align="center">
-
-**Built with ❤️ by Mohammed Shaaz**
-
-[⭐ Star this repo](https://github.com/SHXZ7/autofloww) • [🐛 Report bug](https://github.com/SHXZ7/autofloww/issues) • [💡 Request feature](https://github.com/SHXZ7/autofloww/issues)
-
-</div>
+Built by Mohammed Shaaz.

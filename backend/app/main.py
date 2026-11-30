@@ -1,13 +1,16 @@
-from fastapi import FastAPI, File, UploadFile, Depends, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi import FastAPI, File, UploadFile, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Optional, Any, Tuple
 from dotenv import load_dotenv
 import os
 import json
 import re
 import asyncio
+import copy
+import hashlib
+import hmac
 from urllib.parse import quote_plus
 
 # Load .env from the backend directory regardless of where uvicorn is launched from
@@ -20,9 +23,8 @@ from .prompts.workflow_prompt import (
     ALLOWED_GENERATION_NODE_TYPES,
     NODE_DATA_FIELDS,
 )
-from .models.webhook import WebhookTrigger
 from .core.runner import run_workflow_engine
-from services.gpt import run_gpt_node
+from services.gpt import run_gpt_node, fetch_live_models
 from fastapi.middleware.cors import CORSMiddleware
 from services.scheduler import schedule_workflow
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -31,7 +33,8 @@ import time
 import shutil
 from .models.user import UserCreate, UserLogin, User, UserResponse
 from .auth.auth import hash_password, verify_password, create_access_token, get_current_user
-from .database.connection import connect_to_mongo, close_mongo_connection, db
+from .database.connection import connect_to_mongo, close_mongo_connection, get_database, db
+from bson import ObjectId
 from .database.user_operations import create_user, get_user_by_email, get_user_by_id, update_user_stats, update_last_login, update_user
 from .database.workflow_operations import save_workflow, get_user_workflows, update_workflow, delete_workflow, save_execution_history, get_execution_history
 from datetime import datetime, timedelta
@@ -47,7 +50,7 @@ except ImportError:
     # Fallback functions if encryption module is not available
     def encrypt_api_key(api_key: str):
         return {"encrypted": api_key, "version": "fallback"}
-    
+
     def decrypt_api_key(encrypted_data):
         if isinstance(encrypted_data, dict):
             return encrypted_data.get("encrypted", "")
@@ -67,17 +70,18 @@ async def startup_event():
         if os.getenv("FORCE_IN_MEMORY_DB", "").lower() == "true":
             print("⚠️ FORCE_IN_MEMORY_DB is set to true")
             print("⚠️ Using in-memory database instead of MongoDB")
-            from app.database.connection import use_in_memory_mode
+            # Relative: started from the repo root, "app" is the root app.py, not this package
+            from .database.connection import use_in_memory_mode
             await use_in_memory_mode()
         else:
             await connect_to_mongo()
-        
+
         print("✅ AutoFlow API started successfully")
-        
+
         # Add test data in memory mode
         if db.in_memory_mode:
             await create_test_data()
-            
+
     except Exception as e:
         print(f"⚠️ AutoFlow API started with warnings: {str(e)}")
         print("🔄 The API will continue to run with limited functionality")
@@ -85,7 +89,7 @@ async def startup_event():
 async def create_test_data():
     """Create some test data when running in memory mode"""
     from .auth import hash_password
-    
+
     # Create test user
     test_user = {
         "_id": "1",
@@ -101,10 +105,10 @@ async def create_test_data():
             "execution_count": 5
         }
     }
-    
+
     # Add test user to in-memory database
     await db.database.users.insert_one(test_user)
-    
+
     # Create test workflow
     test_workflow = {
         "_id": "1",
@@ -112,9 +116,9 @@ async def create_test_data():
         "name": "Test Workflow",
         "nodes": [
             {
-                "id": "1", 
+                "id": "1",
                 "type": "gpt",
-                "data": {"label": "GPT Node", "model": "llama-3.3-70b-versatile"},
+                "data": {"label": "GPT Node", "model": "openai/gpt-oss-120b"},
                 "position": {"x": 100, "y": 100}
             }
         ],
@@ -123,10 +127,10 @@ async def create_test_data():
         "updated_at": datetime.utcnow(),
         "is_active": True
     }
-    
+
     # Add test workflow to in-memory database
     await db.database.workflows.insert_one(test_workflow)
-    
+
     print("🧪 Created test data for in-memory mode")
     print("📝 Test user: test@autoflow.com / password123")
 
@@ -142,10 +146,168 @@ scheduler = BackgroundScheduler()
 scheduler.start()
 listener_event_loop: Optional[asyncio.AbstractEventLoop] = None
 
-# Store workflows temporarily (in production, use a database)
-stored_workflows: Dict[str, Workflow] = {}
 gmail_trigger_state: Dict[str, str] = {}
 google_oauth_state_store: Dict[str, Dict[str, Any]] = {}
+active_workflow_runs: Dict[str, Dict[str, Any]] = {}
+
+# Workflows behind schedule and Gmail listener jobs, keyed by job ID.
+trigger_workflows: Dict[str, Workflow] = {}
+
+def _active_run_key(user_id: str, workflow_id: Optional[str]) -> str:
+    return f"{user_id}:{workflow_id or 'current_canvas'}"
+
+def _job_id(kind: str, user_id: str, workflow_id: Optional[str], node_id: str) -> str:
+    """Scheduler job ID, unique per user, workflow and node."""
+    return "|".join([kind, user_id, workflow_id or "current_canvas", node_id])
+
+def _user_jobs(user_id: str, workflow_id: Optional[str] = None) -> List[Tuple[Any, str, str, str]]:
+    """The user's live jobs as (job, kind, workflow_id, node_id), optionally for one workflow."""
+    found = []
+    for job in scheduler.get_jobs():
+        parts = job.id.split("|", 3)
+        if len(parts) != 4 or parts[1] != user_id:
+            continue
+        if workflow_id is not None and parts[2] != workflow_id:
+            continue
+        found.append((job, parts[0], parts[2], parts[3]))
+    return found
+
+async def _set_workflow_status(user_id: str, workflow_id: Optional[str], status: str) -> None:
+    """Persist the run status of a saved workflow that belongs to this user."""
+    if not workflow_id or workflow_id == "current_canvas":
+        return
+    try:
+        database = get_database()
+        if db.in_memory_mode:
+            query = {"_id": workflow_id, "user_id": user_id}
+        else:
+            query = {"_id": ObjectId(workflow_id), "user_id": ObjectId(user_id)}
+        await database.workflows.update_one(
+            query, {"$set": {"status": status, "updated_at": datetime.utcnow()}}
+        )
+    except Exception as e:
+        print(f"⚠️ Error updating workflow status in DB: {str(e)}")
+
+# Webhook workflows, keyed by a secret derived from owner, workflow and step. Kept in the
+# database too, so their addresses keep working after the server restarts.
+webhook_triggers: Dict[str, Dict[str, Any]] = {}
+_WEBHOOK_SECRET = (os.getenv("SECRET_KEY") or "autoflow-local-webhooks").encode()
+
+
+def _webhook_key(user_id: str, workflow_id: Optional[str], node_id: str) -> str:
+    message = f"{user_id}|{workflow_id or 'current_canvas'}|{node_id}".encode()
+    return hmac.new(_WEBHOOK_SECRET, message, hashlib.sha256).hexdigest()[:32]
+
+
+async def _register_webhook(user_id: str, flow: Workflow, node_id: str) -> str:
+    key = _webhook_key(user_id, flow.workflow_id, node_id)
+    record = {
+        "user_id": user_id,
+        "workflow_id": flow.workflow_id or "current_canvas",
+        "node_id": node_id,
+        "flow": json.loads(flow.json()),
+    }
+    webhook_triggers[key] = record
+    try:
+        collection = get_database().webhook_triggers
+        if await collection.find_one({"_id": key}):
+            await collection.update_one({"_id": key}, {"$set": record})
+        else:
+            await collection.insert_one({"_id": key, **record})
+    except Exception as e:
+        print(f"⚠️ Could not store webhook {key}: {e}")
+    return key
+
+
+async def _find_webhook(key: str) -> Optional[Dict[str, Any]]:
+    if key in webhook_triggers:
+        return webhook_triggers[key]
+    try:
+        record = await get_database().webhook_triggers.find_one({"_id": key})
+    except Exception as e:
+        print(f"⚠️ Could not look up webhook {key}: {e}")
+        return None
+    if record:
+        webhook_triggers[key] = record
+    return record
+
+
+def _user_webhooks(user_id: str, workflow_id: Optional[str] = None) -> List[str]:
+    return [
+        key for key, record in webhook_triggers.items()
+        if record["user_id"] == user_id and (workflow_id is None or record["workflow_id"] == workflow_id)
+    ]
+
+
+async def _remove_webhooks(user_id: str, workflow_id: str) -> int:
+    keys = _user_webhooks(user_id, workflow_id)
+    for key in keys:
+        webhook_triggers.pop(key, None)
+    try:
+        result = await get_database().webhook_triggers.delete_many({"user_id": user_id, "workflow_id": workflow_id})
+        return max(len(keys), getattr(result, "deleted_count", 0))
+    except Exception as e:
+        print(f"⚠️ Could not remove stored webhooks: {e}")
+        return len(keys)
+
+
+def _node_dicts(nodes: List[Node]) -> List[Dict[str, Any]]:
+    found = []
+    for node in nodes:
+        position = getattr(node, "position", None)
+        if position is None:
+            position = {"x": 0, "y": 0}
+        elif hasattr(position, "model_dump"):
+            position = position.model_dump()
+        elif hasattr(position, "dict"):
+            position = position.dict()
+        found.append({"id": node.id, "type": node.type, "data": node.data, "position": position})
+    return found
+
+
+async def _record_run(user_id: str, workflow_id: Optional[str], name: str, nodes: List[Node], edges: List[Edge],
+                      result: Dict[str, Any], duration_ms: int) -> None:
+    """Save a run to the user's history and count it, whatever started it."""
+    try:
+        edges_dict = [{"id": edge.id, "source": edge.source, "target": edge.target} for edge in edges]
+        await save_execution_history(
+            user_id, None if workflow_id in (None, "current_canvas") else workflow_id,
+            _node_dicts(nodes), edges_dict, result, workflow_name=name, duration_ms=duration_ms,
+        )
+    except Exception as e:
+        print(f"Warning: Could not save execution history: {str(e)}")
+    try:
+        user = await get_user_by_id(user_id)
+        if user:
+            current_count = user.get("profile", {}).get("execution_count", 0)
+            await update_user_stats(user_id, {"execution_count": current_count + 1})
+    except Exception as e:
+        print(f"Warning: Could not update user stats: {str(e)}")
+
+
+async def _run_automatically(user_id: str, flow: Workflow, nodes: Optional[List[Node]] = None) -> Dict[str, Any]:
+    """Run a workflow started by a schedule, an email or a webhook, and record it."""
+    start = time.time()
+    run_nodes = nodes if nodes is not None else copy.deepcopy(flow.nodes)
+    try:
+        result = await run_workflow_engine(run_nodes, flow.edges, user_id)
+    except Exception as e:
+        result = {"error": f"Workflow execution failed: {str(e)}"}
+    await _record_run(user_id, flow.workflow_id, flow.name or "Unnamed Workflow", run_nodes, flow.edges,
+                      result, int((time.time() - start) * 1000))
+    return result
+
+
+def _remove_job(user_id: str, job_id: str, node_id: str) -> bool:
+    """Remove a job together with the workflow and Gmail state kept for it."""
+    try:
+        scheduler.remove_job(job_id)
+    except Exception as e:
+        print(f"⚠️ Error removing job {job_id}: {str(e)}")
+        return False
+    trigger_workflows.pop(job_id, None)
+    gmail_trigger_state.pop(_gmail_state_key(user_id, job_id, node_id), None)
+    return True
 
 # File directories - Use /tmp for cloud deployment compatibility
 BASE_DIR = "/tmp"
@@ -271,7 +433,7 @@ def _extract_json_from_llm_output(raw_output: str) -> dict:
         pass
 
     # Then try fenced code blocks.
-    fenced_match = re.search(r"```(?:json)?\\s*(\{.*\})\\s*```", cleaned, re.DOTALL)
+    fenced_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, re.DOTALL)
     if fenced_match:
         try:
             return json.loads(fenced_match.group(1))
@@ -286,6 +448,12 @@ def _extract_json_from_llm_output(raw_output: str) -> dict:
         try:
             return json.loads(snippet)
         except json.JSONDecodeError as exc:
+            # Attempt to repair common LLM JSON syntax issues (trailing commas before } or ])
+            repaired = re.sub(r",\s*([\]}])", r"\1", snippet)
+            try:
+                return json.loads(repaired)
+            except json.JSONDecodeError:
+                pass
             raise HTTPException(status_code=422, detail=f"Model returned invalid JSON: {str(exc)}") from exc
 
     raise HTTPException(status_code=422, detail="Model output did not contain a valid JSON object")
@@ -303,9 +471,10 @@ def _validate_generated_workflow_rules(workflow: Workflow) -> None:
             raise HTTPException(status_code=422, detail=f"Node '{node.id}' is missing required position")
 
         allowed_fields = NODE_DATA_FIELDS.get(node.type, set())
+        common_extra_fields = {"service", "label", "action", "description", "name"}
         actual_fields = set(node.data.keys())
-        if actual_fields - allowed_fields:
-            unexpected = sorted(actual_fields - allowed_fields)
+        unexpected = sorted(actual_fields - allowed_fields - common_extra_fields)
+        if unexpected:
             raise HTTPException(
                 status_code=422,
                 detail=f"Node '{node.id}' has unsupported data fields: {unexpected}",
@@ -329,14 +498,14 @@ def _validate_generated_workflow_rules(workflow: Workflow) -> None:
 class WorkflowGenerateRequest(BaseModel):
     request: Optional[str] = None
     user_request: Optional[str] = None
-    model: str = "llama-3.3-70b-versatile"
+    model: str = "openai/gpt-oss-120b"
     max_retries: int = 3
 
 
 class WorkflowModifyRequest(BaseModel):
     instruction: str
     workflow: dict
-    model: str = "llama-3.3-70b-versatile"
+    model: str = "openai/gpt-oss-120b"
     max_retries: int = 3
 
 
@@ -345,14 +514,23 @@ async def _generate_valid_workflow_with_retries(
     model: str,
     max_retries: int,
     system_prompt: str = SYSTEM_PROMPT,
-) -> Workflow:
+) -> Tuple[Workflow, list]:
     """Generate a workflow using the LLM with retry on invalid output."""
     attempts = max(1, min(max_retries, 5))
-    llm_prompt = f"{system_prompt}\\n\\nUser: {request_text}\\nOutput:"
     last_error = "Unknown generation failure"
 
     for attempt in range(1, attempts + 1):
-        llm_output = await run_gpt_node(llm_prompt, model)
+        if attempt == 1:
+            llm_prompt = f"{system_prompt}\n\nUser: {request_text}\nOutput:"
+        else:
+            llm_prompt = (
+                f"{system_prompt}\n\nUser: {request_text}\n\n"
+                f"CRITICAL: Your previous response was rejected due to: {last_error}\n"
+                f"You MUST return ONLY valid, well-formed JSON matching the required schema with no trailing commas, no unescaped quotes, and no extra text.\n"
+                f"Output:"
+            )
+
+        llm_output = await run_gpt_node(llm_prompt, model, max_tokens=3500, temperature=0.1)
 
         if isinstance(llm_output, str) and llm_output.startswith("Error:"):
             last_error = llm_output
@@ -362,7 +540,36 @@ async def _generate_valid_workflow_with_retries(
             generated_json = _extract_json_from_llm_output(llm_output)
             workflow = _validate_workflow_payload(generated_json)
             _validate_generated_workflow_rules(workflow)
-            return workflow
+
+            # Smart Auto-Inference for gmail_trigger queries if LLM left it blank:
+            req_lower = request_text.lower()
+            job_keywords = ["job", "application", "applied", "interview", "offer", "candidate", "recruiting", "recruiter", "careers", "intern"]
+            invoice_keywords = ["invoice", "receipt", "bill", "billing", "payment", "due"]
+            for node in workflow.nodes:
+                if node.type == "gmail_trigger":
+                    if node.data is None:
+                        node.data = {}
+                    current_query = (node.data.get("query") or "").strip()
+                    if not current_query:
+                        if any(k in req_lower for k in job_keywords):
+                            node.data["query"] = "subject:(application OR interview OR job OR offer OR candidate OR careers OR recruiting OR 'thank you for applying')"
+                            print(f"🎯 Auto-inferred Gmail search query for jobs: {node.data['query']}")
+                        elif any(k in req_lower for k in invoice_keywords):
+                            node.data["query"] = "subject:(invoice OR bill OR receipt OR payment OR statement)"
+                            print(f"🧾 Auto-inferred Gmail search query for invoices: {node.data['query']}")
+
+            raw_inputs = generated_json.get("required_inputs", [])
+            # Strip fields that AutoFlow already handles via Settings and auto-discovery/creation
+            auto_keys = {
+                "database_id", "spreadsheet_id", "base_id", "api_key", "token",
+                "notion_token", "title", "content", "range", "values", "table_name", "fields", "channel"
+            }
+            cleaned_inputs = []
+            for item in raw_inputs:
+                fields = [f for f in item.get("fields", []) if f.get("key") not in auto_keys]
+                if fields:
+                    cleaned_inputs.append({**item, "fields": fields})
+            return workflow, cleaned_inputs
         except HTTPException as exc:
             last_error = str(exc.detail)
             continue
@@ -376,6 +583,13 @@ async def _generate_valid_workflow_with_retries(
     )
 
 
+@app.get("/api/models")
+@app.get("/models")
+async def get_models():
+    """Return live available AI models from active AI providers."""
+    return await fetch_live_models()
+
+
 @app.post("/workflows/generate")
 async def generate_workflow_from_prompt(
     payload: WorkflowGenerateRequest,
@@ -386,7 +600,7 @@ async def generate_workflow_from_prompt(
     if not request_text:
         raise HTTPException(status_code=400, detail="request (or user_request) must not be empty")
 
-    workflow = await _generate_valid_workflow_with_retries(
+    workflow, required_inputs = await _generate_valid_workflow_with_retries(
         request_text=request_text,
         model=payload.model,
         max_retries=payload.max_retries,
@@ -395,6 +609,7 @@ async def generate_workflow_from_prompt(
     return {
         "nodes": [node.dict() for node in workflow.nodes],
         "edges": [edge.dict() for edge in workflow.edges],
+        "required_inputs": required_inputs,
         "generated_by": "llm",
         "requested_by": current_user_id,
     }
@@ -423,7 +638,7 @@ async def modify_workflow_from_prompt(
         "Return the full updated workflow JSON."
     )
 
-    workflow = await _generate_valid_workflow_with_retries(
+    workflow, required_inputs = await _generate_valid_workflow_with_retries(
         request_text=request_text,
         model=payload.model,
         max_retries=payload.max_retries,
@@ -433,17 +648,26 @@ async def modify_workflow_from_prompt(
     return {
         "nodes": [node.dict() for node in workflow.nodes],
         "edges": [edge.dict() for edge in workflow.edges],
+        "required_inputs": required_inputs,
         "generated_by": "llm-modify",
         "requested_by": current_user_id,
     }
 
-def run_scheduled_workflow(workflow_id):
-    """Execute a scheduled workflow"""
-    print(f"Running scheduled workflow {workflow_id} at {time.strftime('%X')}")
-    if workflow_id in stored_workflows:
-        import asyncio
-        workflow = stored_workflows[workflow_id]
-        asyncio.run(run_workflow_engine(workflow.nodes, workflow.edges))
+def run_scheduled_workflow(job_id: str, user_id: str):
+    """Execute a scheduled workflow (called from the scheduler's thread)."""
+    print(f"Running scheduled workflow {job_id} at {time.strftime('%X')}")
+    workflow = trigger_workflows.get(job_id)
+    if not workflow:
+        return
+    if listener_event_loop and listener_event_loop.is_running():
+        # The database client belongs to the server's loop, so the run happens there
+        future = asyncio.run_coroutine_threadsafe(_run_automatically(user_id, workflow), listener_event_loop)
+        try:
+            future.result(timeout=900)
+        except Exception as e:
+            print(f"❌ Scheduled workflow {job_id} failed: {e}")
+    else:
+        asyncio.run(_run_automatically(user_id, workflow))
 
 
 def _gmail_state_key(user_id: str, workflow_id: str, node_id: str) -> str:
@@ -453,7 +677,7 @@ def _gmail_state_key(user_id: str, workflow_id: str, node_id: str) -> str:
 async def _run_gmail_listener_once(workflow_id: str, node_id: str, user_id: str):
     """Poll Gmail for new email and run workflow only on new messages."""
     try:
-        workflow = stored_workflows.get(workflow_id)
+        workflow = trigger_workflows.get(workflow_id)
         if not workflow:
             return
 
@@ -481,13 +705,16 @@ async def _run_gmail_listener_once(workflow_id: str, node_id: str, user_id: str)
         latest_message_id = event.get("message_id", "")
         previous_message_id = gmail_trigger_state.get(state_key)
 
-        # Bootstrap state without firing historical emails.
+        # Bootstrap state: if the latest email is UNREAD, trigger it!
+        # Only treat it as historical baseline if it has already been read.
         if not previous_message_id:
-            gmail_trigger_state[state_key] = latest_message_id
-            print(f"📩 Gmail trigger initialized for {state_key}")
-            return
-
-        if previous_message_id == latest_message_id:
+            if event.get("is_unread"):
+                print(f"📩 Gmail trigger detected unread email {latest_message_id} on startup. Processing...")
+            else:
+                gmail_trigger_state[state_key] = latest_message_id
+                print(f"📩 Gmail trigger initialized for {state_key} (historical read email: {latest_message_id})")
+                return
+        elif previous_message_id == latest_message_id:
             return
 
         gmail_trigger_state[state_key] = latest_message_id
@@ -505,7 +732,7 @@ async def _run_gmail_listener_once(workflow_id: str, node_id: str, user_id: str)
                 break
 
         validated_flow = _validate_workflow_payload(_sanitize_workflow_payload(flow_payload))
-        result = await run_workflow_engine(validated_flow.nodes, validated_flow.edges, user_id)
+        result = await _run_automatically(user_id, workflow, validated_flow.nodes)
         print(f"✅ Gmail trigger fired workflow {workflow_id}: {result}")
 
     except Exception as e:
@@ -533,7 +760,7 @@ def run_gmail_listener_job(workflow_id: str, node_id: str, user_id: str):
 
 @app.post("/workflows/save")
 async def save_user_workflow(
-    workflow_data: dict, 
+    workflow_data: dict,
     current_user_id: str = Depends(get_current_user)
 ):
     """Save a workflow to MongoDB"""
@@ -542,9 +769,9 @@ async def save_user_workflow(
         workflow_name = validated_workflow.name or f"Workflow_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         nodes = [node.dict() for node in validated_workflow.nodes]
         edges = [edge.dict() for edge in validated_workflow.edges]
-        
+
         workflow_id = await save_workflow(current_user_id, workflow_name, nodes, edges)
-        
+
         return {
             "message": "Workflow saved successfully",
             "workflow_id": workflow_id
@@ -560,8 +787,20 @@ async def get_workflows(current_user_id: str = Depends(get_current_user)):
     """Get all workflows for the current user"""
     try:
         workflows = await get_user_workflows(current_user_id)
+        # Augment with live execution status
+        for wf in workflows:
+            wf_id = str(wf.get("_id", ""))
+            wf_key = _active_run_key(current_user_id, wf_id)
+            run_info = active_workflow_runs.get(wf_key, {})
+            if run_info.get("is_active") or _user_jobs(current_user_id, wf_id) or _user_webhooks(current_user_id, wf_id):
+                wf["status"] = "active"
+                wf["is_active"] = True
+            else:
+                # A status saved before a server restart is stale: no job means idle
+                wf["status"] = "idle"
+                wf["is_active"] = False
         return {"workflows": workflows}
-        
+
     except Exception as e:
         print(f"❌ Get workflows error: {str(e)}")
         return {"error": f"Failed to get workflows: {str(e)}"}
@@ -577,9 +816,10 @@ async def update_user_workflow(
         validated_workflow = _validate_workflow_payload(_sanitize_workflow_payload(workflow_data))
         nodes = [node.dict() for node in validated_workflow.nodes]
         edges = [edge.dict() for edge in validated_workflow.edges]
-        
-        success = await update_workflow(workflow_id, nodes, edges)
-        
+
+        name = (validated_workflow.name or "").strip()[:120] or None
+        success = await update_workflow(workflow_id, current_user_id, nodes, edges, name)
+
         if success:
             return {"message": "Workflow updated successfully"}
         else:
@@ -598,10 +838,13 @@ async def delete_user_workflow(
     """Delete a workflow"""
     try:
         print(f"🗑️ Attempting to delete workflow {workflow_id} for user {current_user_id}")
-        
+
         success = await delete_workflow(workflow_id, current_user_id)
-        
+
         if success:
+            for job, _, _, node_id in _user_jobs(current_user_id, workflow_id):
+                _remove_job(current_user_id, job.id, node_id)
+            await _remove_webhooks(current_user_id, workflow_id)
             # Update user workflow count
             try:
                 user = await get_user_by_id(current_user_id)
@@ -612,11 +855,11 @@ async def delete_user_workflow(
                     print(f"📊 Updated user workflow count to {new_count}")
             except Exception as e:
                 print(f"Warning: Could not update user workflow count: {str(e)}")
-            
+
             return {"message": "Workflow deleted successfully"}
         else:
             return {"error": "Workflow not found or you don't have permission to delete it"}
-            
+
     except Exception as e:
         print(f"❌ Delete workflow error: {str(e)}")
         return {"error": f"Failed to delete workflow: {str(e)}"}
@@ -629,130 +872,189 @@ async def permanently_delete_workflow(
 ):
     """Permanently delete a workflow (hard delete)"""
     try:
-        from app.database.workflow_operations import hard_delete_workflow
-        
+        # Relative, so it also resolves when the app is started through the root app.py
+        from .database.workflow_operations import hard_delete_workflow
+
         success = await hard_delete_workflow(workflow_id, current_user_id)
-        
+
         if success:
             return {"message": "Workflow permanently deleted"}
         else:
             return {"error": "Workflow not found or delete failed"}
-            
+
     except Exception as e:
         print(f"❌ Permanent delete workflow error: {str(e)}")
         return {"error": f"Failed to permanently delete workflow: {str(e)}"}
 
 @app.post("/run")
 async def run_workflow(flow_data: dict, current_user_id: str = Depends(get_current_user)):
-    """Execute workflow with user tracking and history saving"""
+    """Execute workflow with user tracking, active run locking, and history saving"""
     flow = _validate_workflow_payload(_sanitize_workflow_payload(flow_data))
+    wf_key = _active_run_key(current_user_id, flow.workflow_id)
+
+    # Check if this workflow is already active or running
+    current_run = active_workflow_runs.get(wf_key, {})
+    active_jobs = _user_jobs(current_user_id, flow.workflow_id or "current_canvas")
+    live_webhooks = _user_webhooks(current_user_id, flow.workflow_id or "current_canvas")
+    if current_run.get("is_active") or active_jobs or live_webhooks:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": "This workflow is currently active. You must cancel the current run before starting a new run.",
+                "is_active": True,
+                "workflow_id": flow.workflow_id,
+                "status": "active"
+            }
+        )
+
     print(f"Received workflow with {len(flow.nodes)} nodes")
     print(f"Node types: {[node.type for node in flow.nodes]}")
     print(f"Edges: {len(flow.edges)}")
     print(f"User: {current_user_id}")
 
+    has_schedule = any(node.type == "schedule" for node in flow.nodes)
     has_gmail_trigger = any(node.type == "gmail_trigger" for node in flow.nodes)
+    has_webhook = any(node.type == "webhook" for node in flow.nodes)
+    has_triggers = has_schedule or has_gmail_trigger or has_webhook
+    registered_job_ids = []
+    webhook_keys: Dict[str, str] = {}
 
     # Check for schedule nodes and register them
     for node in flow.nodes:
         if node.type == "schedule":
             cron_expr = node.data.get("cron", "*/1 * * * *")
-            workflow_id = f"scheduled_{node.id}"
-            stored_workflows[workflow_id] = flow
+            job_id = _job_id("schedule", current_user_id, flow.workflow_id, node.id)
+            trigger_workflows[job_id] = flow
             scheduler.add_job(
                 run_scheduled_workflow,
                 CronTrigger.from_crontab(cron_expr),
-                args=[workflow_id],
-                id=workflow_id,
+                args=[job_id, current_user_id],
+                id=job_id,
                 replace_existing=True
             )
+            registered_job_ids.append(job_id)
         elif node.type == "gmail_trigger":
-            workflow_id = flow.workflow_id or f"gmail_{current_user_id}_{node.id}"
-            stored_workflows[workflow_id] = flow
 
             poll_interval = max(1, int(node.data.get("poll_interval", 1)))
-            job_id = f"gmail_listener_{workflow_id}_{node.id}"
+            job_id = _job_id("gmail", current_user_id, flow.workflow_id, node.id)
+            trigger_workflows[job_id] = flow
 
             scheduler.add_job(
                 run_gmail_listener_job,
                 "interval",
                 minutes=poll_interval,
-                args=[workflow_id, node.id, current_user_id],
+                args=[job_id, node.id, current_user_id],
                 id=job_id,
                 replace_existing=True,
             )
+            registered_job_ids.append(job_id)
             print(f"📩 Registered Gmail trigger listener: {job_id} (every {poll_interval} min)")
 
-    # Gmail trigger workflows are event-driven. Register listeners and exit without immediate execution.
-    if has_gmail_trigger:
-        return {
-            "message": "Gmail trigger listener registered and armed",
-            "listener_registered": True,
+    # Mark workflow run state
+    if has_triggers:
+        active_workflow_runs[wf_key] = {
+            "status": "active",
+            "is_active": True,
+            "job_ids": registered_job_ids,
+            "started_at": datetime.utcnow().isoformat(),
+            "name": flow.name or "Unnamed Workflow",
+            "workflow_id": flow.workflow_id,
         }
+        await _set_workflow_status(current_user_id, flow.workflow_id, "active")
+    else:
+        active_workflow_runs[wf_key] = {
+            "status": "running",
+            "is_active": True,
+            "job_ids": [],
+            "started_at": datetime.utcnow().isoformat(),
+            "name": flow.name or "Unnamed Workflow",
+            "workflow_id": flow.workflow_id,
+        }
+
+    # For gmail_trigger nodes, pre-fetch latest email so manual run executes immediately with real data
+    # and update the trigger state so subsequent listener polls only fire on newer emails.
+    if has_gmail_trigger:
+        try:
+            api_manager = await get_user_api_manager(current_user_id)
+            token_json = await api_manager.get_gmail_token_json() if api_manager else None
+            if token_json:
+                for node in flow.nodes:
+                    if node.type == "gmail_trigger":
+                        query = (node.data or {}).get("query", "")
+                        label_filter = (node.data or {}).get("label_filter", "INBOX")
+                        event = await fetch_latest_email_event(token_json=token_json, query=query, label=label_filter)
+                        if event:
+                            if node.data is None:
+                                node.data = {}
+                            node.data["trigger_payload"] = event
+                            job_id = _job_id("gmail", current_user_id, flow.workflow_id, node.id)
+                            state_key = _gmail_state_key(current_user_id, job_id, node.id)
+                            gmail_trigger_state[state_key] = event.get("message_id", "")
+                            print(f"📩 Injected latest email ({event.get('subject')}) into Gmail trigger node {node.id}")
+        except Exception as e:
+            print(f"⚠️ Error preparing Gmail trigger node for execution: {str(e)}")
 
     workflow_name = flow.name or "Unnamed Workflow"
     # If a saved workflow_id was passed, try to resolve its name from DB
     if flow.workflow_id:
         try:
-            from .database.connection import get_database as _gdb
-            from bson import ObjectId as _ObjId
-            _db = _gdb()
-            _q = {"_id": flow.workflow_id} if db.in_memory_mode else {"_id": _ObjId(flow.workflow_id)}
-            _wf = await _db.workflows.find_one(_q)
+            _q = (
+                {"_id": flow.workflow_id, "user_id": current_user_id} if db.in_memory_mode
+                else {"_id": ObjectId(flow.workflow_id), "user_id": ObjectId(current_user_id)}
+            )
+            _wf = await get_database().workflows.find_one(_q)
             if _wf and _wf.get("name"):
                 workflow_name = _wf["name"]
         except Exception:
             pass
 
+    # Automatic runs are recorded under the saved name, not whatever the editor sent
+    flow.name = workflow_name
+    for node in flow.nodes:
+        if node.type == "webhook":
+            webhook_keys[node.id] = await _register_webhook(current_user_id, flow, node.id)
+
     start_time = time.time()
     try:
-        result = await run_workflow_engine(flow.nodes, flow.edges, current_user_id)
+        # Run a copy: the registered triggers keep the workflow as it was saved
+        result = await run_workflow_engine(copy.deepcopy(flow.nodes), flow.edges, current_user_id)
         print(f"Workflow execution result: {result}")
     except Exception as e:
         print(f"Workflow execution error: {str(e)}")
         result = {"error": f"Workflow execution failed: {str(e)}"}
+    finally:
+        # Clean up any one-off trigger payload so it is not cached in stored workflows
+        for node in flow.nodes:
+            if node.type == "gmail_trigger" and node.data:
+                node.data.pop("trigger_payload", None)
+
+        # If single-shot (no persistent background triggers), release the active lock upon run completion
+        if not has_triggers:
+            active_workflow_runs[wf_key] = {
+                "status": "idle",
+                "is_active": False,
+                "job_ids": [],
+                "workflow_id": flow.workflow_id,
+            }
 
     duration_ms = int((time.time() - start_time) * 1000)
 
-    # Save execution history
-    try:
-        nodes_dict = []
-        for node in flow.nodes:
-            node_dict = {"id": node.id, "type": node.type, "data": node.data}
-            if hasattr(node, 'position') and node.position is not None:
-                if hasattr(node.position, "model_dump"):
-                    node_dict["position"] = node.position.model_dump()
-                elif hasattr(node.position, "dict"):
-                    node_dict["position"] = node.position.dict()
-                else:
-                    node_dict["position"] = {
-                        "x": getattr(node.position, "x", 0),
-                        "y": getattr(node.position, "y", 0),
-                    }
-            else:
-                node_dict["position"] = {"x": 0, "y": 0}
-            nodes_dict.append(node_dict)
-        edges_dict = [{"id": edge.id, "source": edge.source, "target": edge.target} for edge in flow.edges]
-        await save_execution_history(
-            current_user_id, flow.workflow_id, nodes_dict, edges_dict, result,
-            workflow_name=workflow_name, duration_ms=duration_ms
-        )
-        print("✅ Execution history saved")
-    except Exception as e:
-        print(f"Warning: Could not save execution history: {str(e)}")
-
-    # Update user execution count
-    try:
-        user = await get_user_by_id(current_user_id)
-        if user:
-            current_count = user.get("profile", {}).get("execution_count", 0)
-            await update_user_stats(current_user_id, {"execution_count": current_count + 1})
-    except Exception as e:
-        print(f"Warning: Could not update user stats: {str(e)}")
+    await _record_run(current_user_id, flow.workflow_id, workflow_name, flow.nodes, flow.edges, result, duration_ms)
 
     if result.get("error"):
-        return {"error": result["error"]}
-    return {"message": result}
+        return {
+            "error": result["error"],
+            "is_active": has_triggers,
+            "status": "active" if has_triggers else "idle",
+            "webhooks": webhook_keys,
+        }
+    return {
+        "message": result,
+        "is_active": has_triggers,
+        "status": "active" if has_triggers else "idle",
+        # Step id -> secret key; the address is <API>/webhook/trigger/<key>
+        "webhooks": webhook_keys,
+    }
 
 
 @app.get("/executions")
@@ -765,83 +1067,157 @@ async def get_executions(current_user_id: str = Depends(get_current_user)):
         print(f"❌ Get executions error: {str(e)}")
         return []
 
-@app.post("/webhook/register/{workflow_id}")
-async def register_webhook_workflow(workflow_id: str, flow: Workflow):
-    """Register a workflow to be triggered by webhooks"""
-    stored_workflows[workflow_id] = flow
-    webhook_url = f"http://localhost:8000/webhook/trigger/{workflow_id}"
-    return {
-        "message": f"Workflow {workflow_id} registered for webhook triggers",
-        "webhook_url": webhook_url
-    }
+@app.api_route("/webhook/trigger/{key}", methods=["POST", "PUT", "GET"])
+async def trigger_webhook_workflow(key: str, request: Request):
+    """Start a live webhook workflow. Anyone with the secret address may call it."""
+    record = await _find_webhook(key)
+    if not record:
+        raise HTTPException(status_code=404, detail="No live workflow uses this address. Run the workflow to turn it on.")
 
-@app.post("/webhook/trigger/{workflow_id}")
-async def trigger_webhook_workflow(workflow_id: str, webhook_data: WebhookTrigger):
-    """Trigger a registered workflow via webhook"""
-    if workflow_id not in stored_workflows:
-        return {"error": f"Workflow {workflow_id} not found"}
-    
-    workflow = stored_workflows[workflow_id]
-    
-    # Inject webhook payload into webhook nodes
-    updated_nodes = []
-    for node in workflow.nodes:
-        if node.type == "webhook":
-            # Inject the webhook payload into webhook nodes
-            node.data["webhook_payload"] = webhook_data.payload
-            node.data["webhook_source"] = webhook_data.source
-        updated_nodes.append(node)
-    
-    # Execute the workflow with webhook data
-    result = await run_workflow_engine(updated_nodes, workflow.edges)
-    return {
-        "message": "Webhook workflow executed successfully",
-        "result": result
-    }
+    # Take whatever the caller sent: JSON, a form, or plain text
+    payload: Any
+    content_type = request.headers.get("content-type", "")
+    try:
+        if "json" in content_type:
+            payload = await request.json()
+        elif "form" in content_type:
+            payload = dict(await request.form())
+        else:
+            text = (await request.body()).decode("utf-8", errors="replace")
+            payload = text or dict(request.query_params)
+    except Exception:
+        payload = (await request.body()).decode("utf-8", errors="replace")
 
-@app.get("/webhook/list")
-async def list_registered_workflows():
-    """List all registered webhook workflows"""
-    return {
-        "workflows": list(stored_workflows.keys()),
-        "count": len(stored_workflows)
-    }
+    flow = Workflow(**record["flow"])
+    nodes = copy.deepcopy(flow.nodes)
+    for node in nodes:
+        if node.id == record["node_id"]:
+            node.data["webhook_payload"] = payload if payload not in (None, "") else {"received": True}
+    result = await _run_automatically(record["user_id"], flow, nodes)
+
+    failed = bool(result.get("error")) or any(isinstance(v, str) and v.lower().startswith("error") for v in result.values())
+    return {"message": "Workflow ran", "status": "failed" if failed else "success"}
+
 
 @app.post("/schedule")
-async def add_schedule(workflow_id: str, cron: str):
-    if workflow_id in stored_workflows:
-        scheduler.add_job(
-            run_scheduled_workflow,
-            CronTrigger.from_crontab(cron),
-            args=[workflow_id],
-            id=workflow_id,
-            replace_existing=True
-        )
-        return {"message": f"Workflow {workflow_id} scheduled with cron {cron}"}
-    return {"error": f"Workflow {workflow_id} not found"}
-
-@app.post("/schedule/stop/{workflow_id}")
-async def stop_schedule(workflow_id: str):
-    """Stop a scheduled workflow"""
+async def add_schedule(workflow_id: str, cron: str, current_user_id: str = Depends(get_current_user)):
+    """Change the cron expression of one of the user's schedules (`workflow_id` is its job ID)"""
+    owned = {job.id for job, kind, _, _ in _user_jobs(current_user_id) if kind == "schedule"}
+    if workflow_id not in owned:
+        return {"error": f"Workflow {workflow_id} not found"}
     try:
-        # Check if job exists first
-        job = scheduler.get_job(workflow_id)
-        if not job:
-            return {"error": f"No scheduled job found with ID: {workflow_id}"}
-        
-        scheduler.remove_job(workflow_id)
-        print(f"Successfully stopped scheduled workflow: {workflow_id}")
-        return {"message": f"Scheduled workflow {workflow_id} stopped successfully"}
+        trigger = CronTrigger.from_crontab(cron)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid cron expression: {str(e)}")
+    scheduler.reschedule_job(workflow_id, trigger=trigger)
+    return {"message": f"Workflow {workflow_id} scheduled with cron {cron}"}
+
+@app.post("/schedule/stop/{schedule_id}")
+async def stop_schedule(
+    schedule_id: str,
+    workflow_id: Optional[str] = None,
+    current_user_id: str = Depends(get_current_user)
+):
+    """Stop the user's schedules matching a job ID, a workflow ID or `scheduled_<node id>`"""
+    matches = [
+        (job.id, wf_id, node_id)
+        for job, kind, wf_id, node_id in _user_jobs(current_user_id)
+        if kind == "schedule" and schedule_id in (job.id, wf_id, f"scheduled_{node_id}")
+    ]
+    if workflow_id:
+        # A canvas that was started before being saved is still filed under current_canvas
+        matches = (
+            [m for m in matches if m[1] == workflow_id]
+            or [m for m in matches if m[1] == "current_canvas"]
+        )
+    if not matches:
+        return {"error": f"No scheduled job found with ID: {schedule_id}"}
+
+    stopped_workflows = set()
+    for job_id, wf_id, node_id in matches:
+        if _remove_job(current_user_id, job_id, node_id):
+            stopped_workflows.add(wf_id)
+            print(f"Successfully stopped scheduled workflow: {job_id}")
+
+    # Release the run lock once a workflow has no jobs left
+    for wf_id in stopped_workflows:
+        if not _user_jobs(current_user_id, wf_id):
+            active_workflow_runs.pop(_active_run_key(current_user_id, wf_id), None)
+            await _set_workflow_status(current_user_id, wf_id, "idle")
+
+    if not stopped_workflows:
+        return {"error": f"Failed to stop workflow {schedule_id}"}
+    return {"message": f"Scheduled workflow {schedule_id} stopped successfully"}
+
+@app.post("/workflows/{workflow_id}/cancel")
+async def cancel_workflow_run(workflow_id: str, current_user_id: str = Depends(get_current_user)):
+    """Cancel an active workflow run, stop its background listeners/schedules, and reset status to idle"""
+    try:
+        wf_key = _active_run_key(current_user_id, workflow_id)
+
+        removed_count = 0
+        for job, _, _, node_id in _user_jobs(current_user_id, workflow_id):
+            if _remove_job(current_user_id, job.id, node_id):
+                removed_count += 1
+                print(f"🛑 Cancelled job {job.id} for workflow {workflow_id}")
+        removed_count += await _remove_webhooks(current_user_id, workflow_id)
+
+        # Reset active status in memory
+        active_workflow_runs[wf_key] = {
+            "status": "idle",
+            "is_active": False,
+            "job_ids": [],
+            "cancelled_at": datetime.utcnow().isoformat(),
+            "workflow_id": workflow_id,
+        }
+
+        # Reset in database if saved
+        await _set_workflow_status(current_user_id, workflow_id, "idle")
+
+        return {
+            "message": f"Workflow run cancelled successfully",
+            "status": "idle",
+            "is_active": False,
+            "jobs_stopped": removed_count,
+        }
     except Exception as e:
-        print(f"Error stopping workflow {workflow_id}: {str(e)}")
-        return {"error": f"Failed to stop workflow {workflow_id}: {str(e)}"}
+        print(f"❌ Error cancelling workflow {workflow_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to cancel workflow: {str(e)}")
+
+@app.post("/workflows/cancel-active")
+async def cancel_active_workflow(body: dict = {}, current_user_id: str = Depends(get_current_user)):
+    """Cancel whatever workflow or session run is currently active for the user"""
+    workflow_id = body.get("workflow_id") or "current_canvas"
+    return await cancel_workflow_run(workflow_id, current_user_id)
+
+@app.get("/workflows/{workflow_id}/status")
+async def get_workflow_status(workflow_id: str, current_user_id: str = Depends(get_current_user)):
+    """Check whether a workflow is currently active, running, or idle"""
+    wf_key = _active_run_key(current_user_id, workflow_id)
+    run_info = active_workflow_runs.get(wf_key, {})
+
+    # Live scheduler jobs and webhook addresses that belong to this workflow
+    active_jobs = [job.id for job, _, _, _ in _user_jobs(current_user_id, workflow_id)]
+    active_jobs += [f"webhook|{key[:6]}" for key in _user_webhooks(current_user_id, workflow_id)]
+
+    is_active = bool(run_info.get("is_active") or len(active_jobs) > 0)
+    status = run_info.get("status", "active" if is_active else "idle")
+    if not is_active:
+        status = "idle"
+
+    return {
+        "workflow_id": workflow_id,
+        "is_active": is_active,
+        "status": status,
+        "started_at": run_info.get("started_at"),
+        "active_jobs": active_jobs,
+    }
 
 @app.get("/schedule/list")
-async def list_scheduled_workflows():
-    """List all active scheduled workflows"""
-    jobs = scheduler.get_jobs()
+async def list_scheduled_workflows(current_user_id: str = Depends(get_current_user)):
+    """List the current user's scheduled workflows and listeners"""
     scheduled_workflows = []
-    for job in jobs:
+    for job, _, _, _ in _user_jobs(current_user_id):
         scheduled_workflows.append({
             "workflow_id": job.id,
             "next_run": str(job.next_run_time),
@@ -856,9 +1232,9 @@ async def upload_file(file: UploadFile = File(...), current_user_id: str = Depen
         file_path = os.path.join(UPLOAD_DIR, file.filename)
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-        
+
         print(f"📁 File uploaded by user {current_user_id}: {file.filename}")
-        
+
         return {
             "filename": file.filename,
             "file_path": file_path,
@@ -876,14 +1252,14 @@ async def parse_document(file: UploadFile = File(...), current_user_id: str = De
         file_path = os.path.join(UPLOAD_DIR, file.filename)
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-        
+
         # Import and use document parser
         from services.document_parser import run_document_parser_node
-        
+
         result = await run_document_parser_node({"file_path": file_path})
-        
+
         print(f"📄 Document parsed by user {current_user_id}: {file.filename}")
-        
+
         return {
             "filename": file.filename,
             "file_path": file_path,
@@ -909,17 +1285,17 @@ async def signup(user_data: UserCreate):
         # Check if database is connected
         if db.database is None:
             return {"error": "Database connection not available. Please try again later."}
-            
+
         # Create user in MongoDB
         user_doc = await create_user({
             "name": user_data.name,
             "email": user_data.email,
             "password": user_data.password
         })
-        
+
         # Create access token
         access_token = create_access_token(data={"sub": str(user_doc["_id"])})
-        
+
         # Return user data (without password) with profile
         user_response = User(
             id=str(user_doc["_id"]),
@@ -929,14 +1305,14 @@ async def signup(user_data: UserCreate):
             is_active=user_doc["is_active"],
             profile=user_doc.get("profile")
         )
-        
+
         print(f"✅ New user registered: {user_data.email}")
-        
+
         return {
             "user": user_response,
             "token": access_token
         }
-        
+
     except ValueError as e:
         return {"error": str(e)}
     except RuntimeError as e:
@@ -953,17 +1329,17 @@ async def login(user_data: UserLogin):
         # Check if database is connected
         if db.database is None:
             raise HTTPException(status_code=503, detail="Database connection not available")
-        
+
         # Find user by email in MongoDB
         user = await get_user_by_email(user_data.email)
-        
+
         if not user:
             return {"error": "Invalid email or password"}
-        
+
         # Verify password
         if not verify_password(user_data.password, user["password"]):
             return {"error": "Invalid email or password"}
-        
+
         # Check if user is active
         if not user.get("is_active", True):
             return {"error": "Account is disabled"}
@@ -973,10 +1349,10 @@ async def login(user_data: UserLogin):
             await update_last_login(str(user["_id"]))
         except Exception as e:
             print(f"Warning: Could not update last login: {str(e)}")
-        
+
         # Create access token
         access_token = create_access_token(data={"sub": str(user["_id"])})
-        
+
         # Return user data (without password) with profile
         user_response = User(
             id=str(user["_id"]),
@@ -986,14 +1362,14 @@ async def login(user_data: UserLogin):
             is_active=user["is_active"],
             profile=user.get("profile")
         )
-        
+
         print(f"✅ User logged in: {user_data.email}")
-        
+
         return {
             "user": user_response,
             "token": access_token
         }
-        
+
     except RuntimeError as e:
         print(f"❌ Database error during login: {str(e)}")
         return {"error": "Database connection error. Please try again later."}
@@ -1008,11 +1384,11 @@ async def get_current_user_info(current_user_id: str = Depends(get_current_user)
         # Check if database is connected
         if db.database is None:
             raise HTTPException(status_code=503, detail="Database connection not available")
-            
+
         user = await get_user_by_id(current_user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        
+
         user_response = User(
             id=str(user["_id"]),
             name=user["name"],
@@ -1021,9 +1397,9 @@ async def get_current_user_info(current_user_id: str = Depends(get_current_user)
             is_active=user["is_active"],
             profile=user.get("profile")
         )
-        
+
         return user_response
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1040,15 +1416,15 @@ async def update_profile(
         # Check if database is connected
         if db.database is None:
             raise HTTPException(status_code=503, detail="Database connection not available")
-        
+
         # Get current user
         user = await get_user_by_id(current_user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        
+
         # Prepare update data
         update_data = {}
-        
+
         # Update basic user fields
         if "name" in profile_data:
             update_data["name"] = profile_data["name"]
@@ -1058,11 +1434,11 @@ async def update_profile(
             if existing_user and existing_user["_id"] != current_user_id:
                 raise HTTPException(status_code=400, detail="Email already taken")
             update_data["email"] = profile_data["email"].lower()
-        
+
         # Update profile fields
         current_profile = user.get("profile", {})
         new_profile = current_profile.copy()
-        
+
         if "workspace" in profile_data:
             new_profile["workspace"] = profile_data["workspace"]
         if "timezone" in profile_data:
@@ -1072,16 +1448,16 @@ async def update_profile(
                 **new_profile.get("notifications", {}),
                 **profile_data["notifications"]
             }
-        
+
         update_data["profile"] = new_profile
-        
+
         # Update user in database
         success = await update_user(current_user_id, update_data)
-        
+
         if success:
             # Get updated user data
             updated_user = await get_user_by_id(current_user_id)
-            
+
             # Return updated user data (without password)
             user_response = User(
                 id=str(updated_user["_id"]),
@@ -1091,16 +1467,16 @@ async def update_profile(
                 is_active=updated_user["is_active"],
                 profile=updated_user.get("profile")
             )
-            
+
             print(f"✅ Profile updated for user: {updated_user['email']}")
-            
+
             return {
                 "message": "Profile updated successfully",
                 "user": user_response
             }
         else:
             raise HTTPException(status_code=500, detail="Failed to update profile")
-            
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1117,37 +1493,37 @@ async def change_password(
         # Check if database is connected
         if db.database is None:
             raise HTTPException(status_code=503, detail="Database connection not available")
-        
+
         # Get current user
         user = await get_user_by_id(current_user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        
+
         # Verify current password
         current_password = password_data.get("current_password")
         if not current_password:
             raise HTTPException(status_code=400, detail="Current password is required")
-            
+
         if not verify_password(current_password, user["password"]):
             raise HTTPException(status_code=400, detail="Current password is incorrect")
-        
+
         # Check new password
         new_password = password_data.get("new_password")
         if not new_password or len(new_password) < 6:
             raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
-            
+
         # Hash new password
         hashed_password = hash_password(new_password)
-        
+
         # Update user password
         success = await update_user(current_user_id, {"password": hashed_password})
-        
+
         if success:
             print(f"✅ Password updated for user: {user['email']}")
             return {"message": "Password updated successfully"}
         else:
             raise HTTPException(status_code=500, detail="Failed to update password")
-            
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1161,17 +1537,17 @@ async def forgot_password(request_data: dict):
         email = request_data.get("email")
         if not email:
             raise HTTPException(status_code=400, detail="Email is required")
-        
+
         # Check if user exists
         user = await get_user_by_email(email)
         if not user:
             # Don't reveal if user exists or not for security
             return {"message": "If an account with that email exists, we've sent a password reset link"}
-        
+
         # Generate reset token
         reset_token = str(uuid.uuid4())
         expires_at = datetime.utcnow() + timedelta(hours=1)  # Token expires in 1 hour
-        
+
         # Store reset token in user document
         await update_user(str(user["_id"]), {
             "password_reset": {
@@ -1180,25 +1556,25 @@ async def forgot_password(request_data: dict):
                 "created_at": datetime.utcnow()
             }
         })
-        
+
         # Send reset email
         email_sent = await send_password_reset_email(
             email=email,
             reset_token=reset_token,
             user_name=user.get("name", "User")
         )
-        
+
         if not email_sent:
             raise HTTPException(status_code=500, detail="Failed to send reset email")
-        
+
         return {"message": "If an account with that email exists, we've sent a password reset link"}
-    
+
     except HTTPException:
         raise
     except Exception as e:
         print(f"❌ Forgot password error: {str(e)}")
         raise HTTPException(status_code=500, detail="Failed to process password reset request")
-        
+
 
 @app.get("/auth/validate-reset-token/{token}")
 async def validate_reset_token(token: str):
@@ -1219,19 +1595,19 @@ async def validate_reset_token(token: str):
             user = await db.database.users.find_one({
                 "password_reset.token": token
             })
-            
+
         if not user:
             raise HTTPException(status_code=400, detail="Invalid reset token")
-        
+
         # Check if token is expired
         reset_data = user.get("password_reset", {})
         expires_at = reset_data.get("expires_at")
-        
+
         if not expires_at or datetime.utcnow() > expires_at:
             raise HTTPException(status_code=400, detail="Reset token has expired")
-        
+
         return {"valid": True, "message": "Token is valid"}
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1244,13 +1620,13 @@ async def reset_password(reset_data: dict):
     try:
         token = reset_data.get("token")
         new_password = reset_data.get("new_password")
-        
+
         if not token or not new_password:
             raise HTTPException(status_code=400, detail="Token and new password are required")
-        
+
         if len(new_password) < 6:
             raise HTTPException(status_code=400, detail="Password must be at least 6 characters long")
-        
+
         # Find user with this reset token
         if db.in_memory_mode:
             # In-memory search
@@ -1268,34 +1644,34 @@ async def reset_password(reset_data: dict):
                 "password_reset.token": token
             })
             user_id = str(user["_id"]) if user else None
-            
+
         if not user:
             raise HTTPException(status_code=400, detail="Invalid reset token")
-        
+
         # Check if token is expired
         reset_data_stored = user.get("password_reset", {})
         expires_at = reset_data_stored.get("expires_at")
-        
+
         if not expires_at or datetime.utcnow() > expires_at:
             raise HTTPException(status_code=400, detail="Reset token has expired")
-        
+
         # Hash new password
         hashed_password = hash_password(new_password)
-        
+
         # Update user password and remove reset token
         update_data = {
             "password": hashed_password,
             "password_reset": None,  # Remove reset token
             "updated_at": datetime.utcnow()
         }
-        
+
         success = await update_user(user_id, update_data)
-        
+
         if not success:
             raise HTTPException(status_code=500, detail="Failed to update password")
-        
+
         return {"message": "Password has been reset successfully"}
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1413,19 +1789,20 @@ async def get_user_api_keys(current_user_id: str = Depends(get_current_user)):
         user = await get_user_by_id(current_user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        
+
         api_keys_data = user.get("api_keys", {})
-        
+
         # Return masked API keys
         masked_keys = {}
         service_keys = [
-            "openai", "groq", "openrouter", "google", "google_token_json", "discord", "github", 
+            "openai", "groq", "openrouter", "google", "google_token_json", "discord", "github",
             "gmail_token_json",
             "whatsapp_token", "whatsapp_phone_number_id", "whatsapp_sender_number", "stability",
-            "twitter_api_key", "twitter_api_secret", "twitter_access_token", 
-            "twitter_access_secret", "linkedin_token", "instagram_token"
+            "twitter_api_key", "twitter_api_secret", "twitter_access_token",
+            "twitter_access_secret", "linkedin_token", "instagram_token",
+            "notion_token", "slack_token", "airtable_token"
         ]
-        
+
         for service in service_keys:
             if service in api_keys_data and api_keys_data[service]:
                 masked_keys[service] = {
@@ -1437,9 +1814,9 @@ async def get_user_api_keys(current_user_id: str = Depends(get_current_user)):
                     "key": "",
                     "isActive": False
                 }
-        
+
         return {"apiKeys": masked_keys}
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1456,24 +1833,25 @@ async def update_user_api_keys(
         user = await get_user_by_id(current_user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        
+
         api_keys = api_keys_data.get("apiKeys", {})
         current_api_keys = user.get("api_keys", {})
         updated_api_keys = {}
-        
+
         service_keys = [
-            "openai", "groq", "openrouter", "google", "google_token_json", "discord", "github", 
+            "openai", "groq", "openrouter", "google", "google_token_json", "discord", "github",
             "gmail_token_json",
             "whatsapp_token", "whatsapp_phone_number_id", "whatsapp_sender_number", "stability",
-            "twitter_api_key", "twitter_api_secret", "twitter_access_token", 
-            "twitter_access_secret", "linkedin_token", "instagram_token"
+            "twitter_api_key", "twitter_api_secret", "twitter_access_token",
+            "twitter_access_secret", "linkedin_token", "instagram_token",
+            "notion_token", "slack_token", "airtable_token"
         ]
-        
+
         for service in service_keys:
             if service in api_keys:
                 key_data = api_keys[service]
                 new_key = key_data.get("key", "")
-                
+
                 # Only update if it's not the masked placeholder
                 if new_key and new_key != "•" * 20:
                     encrypted_key = encrypt_api_key(new_key)
@@ -1482,10 +1860,10 @@ async def update_user_api_keys(
                 elif service in current_api_keys:
                     # Keep existing key if masked placeholder is sent
                     updated_api_keys[service] = current_api_keys[service]
-        
+
         # Update user with new API keys
         success = await update_user(current_user_id, {"api_keys": updated_api_keys})
-        
+
         if success:
             # Return masked keys for frontend
             masked_keys = {}
@@ -1500,7 +1878,7 @@ async def update_user_api_keys(
                         "key": "",
                         "isActive": False
                     }
-            
+
             print(f"✅ API keys updated for user: {current_user_id}")
             return {
                 "message": "API keys updated successfully",
@@ -1508,7 +1886,7 @@ async def update_user_api_keys(
             }
         else:
             raise HTTPException(status_code=500, detail="Failed to update API keys")
-            
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1525,20 +1903,20 @@ async def get_decrypted_api_key(
         user = await get_user_by_id(current_user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        
+
         api_keys_data = user.get("api_keys", {})
-        
+
         if service not in api_keys_data:
             raise HTTPException(status_code=404, detail=f"{service} API key not found")
-        
+
         encrypted_data = api_keys_data[service]
         decrypted_key = decrypt_api_key(encrypted_data)
-        
+
         if not decrypted_key:
             raise HTTPException(status_code=500, detail="Failed to decrypt API key")
-        
+
         return {"key": decrypted_key}
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1556,24 +1934,71 @@ async def get_decrypted_api_key(
         user = await get_user_by_id(current_user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        
+
         api_keys_data = user.get("api_keys", {})
-        
+
         if service not in api_keys_data:
             raise HTTPException(status_code=404, detail=f"{service} API key not found")
-        
+
         encrypted_data = api_keys_data[service]
         decrypted_key = decrypt_api_key(encrypted_data)
-        
+
         if not decrypted_key:
             raise HTTPException(status_code=500, detail="Failed to decrypt API key")
-        
+
         return {"key": decrypted_key}
-        
+
     except HTTPException:
         raise
     except Exception as e:
         print(f"❌ Decrypt API key error: {str(e)}")
         raise HTTPException(status_code=500, detail="Failed to decrypt API key")
-        print(f"❌ Decrypt API key error: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to decrypt API key")
+
+
+@app.get("/api/models")
+@app.get("/models")
+async def get_available_models():
+    """Returns dynamic available models from Groq and OpenAI."""
+    try:
+        data = await fetch_live_models()
+        return data
+    except Exception as e:
+        print(f"Error fetching live models: {e}")
+        return {
+            "current_model": "openai/gpt-oss-120b",
+            "models": [
+                {
+                    "id": "openai/gpt-oss-120b",
+                    "name": "GPT-OSS 120B (High Capacity)",
+                    "provider": "Groq",
+                    "context_window": 131072,
+                    "context_label": "128k ctx",
+                    "is_default": True
+                },
+                {
+                    "id": "openai/gpt-oss-20b",
+                    "name": "GPT-OSS 20B (Fast)",
+                    "provider": "Groq",
+                    "context_window": 131072,
+                    "context_label": "128k ctx",
+                    "is_default": False
+                },
+                {
+                    "id": "qwen/qwen3.8-27b",
+                    "name": "Qwen 3.8 27B (Multilingual)",
+                    "provider": "Groq",
+                    "context_window": 131072,
+                    "context_label": "128k ctx",
+                    "is_default": False
+                },
+                {
+                    "id": "allam-2-7b",
+                    "name": "Allam 2 7B",
+                    "provider": "Groq",
+                    "context_window": 4096,
+                    "context_label": "4k ctx",
+                    "is_default": False
+                }
+            ]
+        }
+

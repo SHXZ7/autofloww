@@ -1,21 +1,54 @@
 // stores/flowStore.js
 import { create } from "zustand"
 import { nanoid } from "nanoid"
+import { nodeType } from "../lib/nodeTypes"
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net'
 
 export const useFlowStore = create((set, get) => ({
   nodes: [],
   edges: [],
-  model: "openai/gpt-4o",
+  model: "openai/gpt-oss-120b",
   currentWorkflowId: null,
+  workflowStatus: 'idle',
   savedWorkflows: [],
+  // The step whose settings panel is open
+  editingStepId: null,
+  // What each step reported in the latest run started from this canvas: { at, results: { [stepId]: output } }
+  lastRun: null,
   availableModels: [
-    "openai/gpt-4o",
-    "meta-llama/llama-3-8b-instruct",
-    "google/gemini-pro",
-    "anthropic/claude-3-opus",
-    "mistral/mistral-7b-instruct",
+    {
+      id: "openai/gpt-oss-120b",
+      name: "GPT-OSS 120B (High Capacity)",
+      provider: "Groq",
+      context_window: 131072,
+      context_label: "128k ctx",
+      is_default: true
+    },
+    {
+      id: "openai/gpt-oss-20b",
+      name: "GPT-OSS 20B (Fast)",
+      provider: "Groq",
+      context_window: 131072,
+      context_label: "128k ctx",
+      is_default: false
+    },
+    {
+      id: "qwen/qwen3.8-27b",
+      name: "Qwen 3.8 27B (Multilingual)",
+      provider: "Groq",
+      context_window: 131072,
+      context_label: "128k ctx",
+      is_default: false
+    },
+    {
+      id: "allam-2-7b",
+      name: "Allam 2 7B",
+      provider: "Groq",
+      context_window: 4096,
+      context_label: "4k ctx",
+      is_default: false
+    }
   ],
 
   setNodes: (nodes) =>
@@ -27,44 +60,66 @@ export const useFlowStore = create((set, get) => ({
         data: node.data || {},
       })),
     }),
-  setEdges: (edges) => set({ 
+  setEdges: (edges) => set({
     edges: edges.map((edge, index) => ({
       ...edge,
       id: edge.id || `edge_${index}_${edge.source}_${edge.target}`, // Ensure ID exists
       markerEnd: {
         type: 'arrowclosed',
-        color: '#ff6d6d',
+        color: '#C9B8A6',
         width: 20,
         height: 20
       },
-      style: { stroke: "#ff6d6d", strokeWidth: 2 },
+      style: { stroke: "#C9B8A6", strokeWidth: 2 },
       animated: false
     }))
   }),
 
   setModel: (model) => set({ model }),
 
+  setEditingStep: (id) => set({ editingStepId: id }),
+
+  setLastRun: (results) => set({ lastRun: results ? { at: Date.now(), results } : null }),
+
+  /** Remove a step and every connection to it. */
+  removeNode: (id) =>
+    set((state) => ({
+      nodes: state.nodes.filter((node) => node.id !== id),
+      edges: state.edges.filter((edge) => edge.source !== id && edge.target !== id),
+      editingStepId: state.editingStepId === id ? null : state.editingStepId,
+    })),
+
+  /** Copy a step beside the original, without its connections. Returns the copy's id. */
+  duplicateNode: (id) => {
+    const original = get().nodes.find((node) => node.id === id)
+    if (!original) return null
+    const copy = {
+      id: nanoid(6),
+      type: original.type,
+      data: JSON.parse(JSON.stringify({ ...original.data, label: `${original.data?.label || "Step"} (copy)` })),
+      position: { x: (original.position?.x || 0) + 40, y: (original.position?.y || 0) + 120 },
+    }
+    set((state) => ({ nodes: [...state.nodes.map((node) => ({ ...node, selected: false })), { ...copy, selected: true }] }))
+    return copy.id
+  },
+
   updateNodeData: (id, newData) =>
     set((state) => ({
       nodes: state.nodes.map((node) => (node.id === id ? { ...node, data: { ...node.data, ...newData } } : node)),
     })),
 
-  addNode: (typeOrNodeObject) => {
+  /** Add a step by type (or a whole node). `at` places it, as when dropped on the canvas. */
+  addNode: (typeOrNodeObject, at) => {
     const id = nanoid(6)
     const currentNodes = get().nodes
 
-    // Calculate better positioning to avoid overlaps
-    const gridSize = 200 // Spacing between nodes
-    const maxCols = 4 // Max nodes per row
-    const nodeCount = currentNodes.length
-    const col = nodeCount % maxCols
-    const row = Math.floor(nodeCount / maxCols)
-    
-    // Calculate position with some randomness but structured layout
-    const baseX = 100 + (col * gridSize)
-    const baseY = 100 + (row * gridSize)
-    const randomOffsetX = Math.random() * 50 - 25 // -25 to +25
-    const randomOffsetY = Math.random() * 50 - 25 // -25 to +25
+    // A new step goes below the lowest one, so steps read top to bottom and never overlap
+    // (a step block is 248 wide and about 100 tall)
+    const lowest = currentNodes.reduce((found, node) => (!found || (node.position?.y ?? 0) > (found.position?.y ?? 0) ? node : found), null)
+    const baseX = lowest ? (lowest.position?.x ?? 100) : 100
+    const baseY = lowest ? (lowest.position?.y ?? 100) + 160 : 100
+    const randomOffsetX = 0
+    const randomOffsetY = 0
 
     let newNode
 
@@ -73,9 +128,9 @@ export const useFlowStore = create((set, get) => ({
       newNode = {
         ...typeOrNodeObject,
         id: typeOrNodeObject.id || id,
-        position: typeOrNodeObject.position || { 
-          x: baseX + randomOffsetX, 
-          y: baseY + randomOffsetY 
+        position: typeOrNodeObject.position || {
+          x: baseX + randomOffsetX,
+          y: baseY + randomOffsetY
         }
       }
     } else {
@@ -85,7 +140,7 @@ export const useFlowStore = create((set, get) => ({
 
       if (type === "email") {
         nodeData = {
-          label: "EMAIL Node",
+          label: "Send email",
           to: "",
           subject: "AutoFlow Notification",
           body: "This is an automated email from AutoFlow.",
@@ -93,33 +148,32 @@ export const useFlowStore = create((set, get) => ({
         }
       } else if (type === "webhook") {
         nodeData = {
-          label: "WEBHOOK Node",
-          webhook_url: `${API_BASE_URL}/webhook/trigger/${id}`,
+          label: "Webhook",
           method: "POST",
           description: "Webhook trigger point",
         }
       } else if (type === "google_sheets") {
         nodeData = {
-          label: "Google Sheets Node",
+          label: "Google Sheets",
           spreadsheet_id: "",
           range: "Sheet1!A1",
           values: [],
         }
       } else if (type === "schedule") {
         nodeData = {
-          label: "Schedule Node",
+          label: "Schedule",
           cron: "0 9 * * *",
         }
       } else if (type === "gmail_trigger") {
         nodeData = {
-          label: "Gmail Trigger Node",
+          label: "New email",
           query: "",
           label_filter: "INBOX",
           poll_interval: 1,
         }
       } else if (type === "file_upload") {
         nodeData = {
-          label: "File Upload Node",
+          label: "Save to Drive",
           path: "",
           name: "",
           mime_type: "",
@@ -129,13 +183,13 @@ export const useFlowStore = create((set, get) => ({
         }
       } else if (type === "whatsapp") {
         nodeData = {
-          label: "WhatsApp Node",
+          label: "WhatsApp message",
           to: "",
           message: "",
         }
       } else if (type === "image_generation") {
         nodeData = {
-          label: "Image Generation Node",
+          label: "Create image",
           prompt: "",
           provider: "openai",
           size: "1024x1024",
@@ -143,20 +197,20 @@ export const useFlowStore = create((set, get) => ({
         }
       } else if (type === "document_parser") {
         nodeData = {
-          label: "Document Parser Node",
+          label: "Read document",
           file_path: "",
           supported_types: "PDF, Word, Excel, Text",
         }
       } else if (type === "discord") {
         nodeData = {
-          label: "Discord Node",
+          label: "Discord message",
           webhook_url: "",
           message: "",
           username: "AutoFlow Bot",
         }
       } else if (type === "report_generator") {
         nodeData = {
-          label: "Report Generator Node",
+          label: "Report",
           title: "AutoFlow Report",
           content:
             "# Workflow Report\n\nThis report was generated automatically by AutoFlow.\n\n## Summary\n\nWorkflow executed successfully.",
@@ -164,22 +218,52 @@ export const useFlowStore = create((set, get) => ({
         }
       } else if (type === "social_media") {
         nodeData = {
-          label: "Social Media Node",
+          label: "Social post",
           platform: "twitter",
           content: "🚀 Posted automatically by AutoFlow!",
           image_path: "",
           webhook_url: "",
         }
+      } else if (type === "notion") {
+        nodeData = {
+          label: "Notion page",
+          database_id: "",
+          title: "AutoFlow Entry",
+          content: "",
+        }
+      } else if (type === "slack") {
+        nodeData = {
+          label: "Slack message",
+          webhook_url: "",
+          channel: "",
+          message: "",
+        }
+      } else if (type === "airtable") {
+        nodeData = {
+          label: "Airtable record",
+          base_id: "",
+          table_name: "Table 1",
+          fields: {},
+        }
+      } else if (type === "api_action" || type === "integration") {
+        nodeData = {
+          label: "API request",
+          service: "Custom API",
+          url: "",
+          method: "POST",
+          headers: {},
+          body: {},
+        }
       } else if (type === "delay") {
         nodeData = {
-          label: "Delay Node",
+          label: "Wait",
           duration: 5,
           unit: "seconds",
         }
       }
       else {
         nodeData = {
-          label: `${type.toUpperCase()} Node`,
+          label: type === "gpt" ? "AI step" : nodeType(type).label,
           model: get().model,
           prompt: "", // Add prompt field for AI nodes
         }
@@ -189,7 +273,7 @@ export const useFlowStore = create((set, get) => ({
         id,
         type,
         data: nodeData,
-        position: {
+        position: at || {
           x: baseX + randomOffsetX,
           y: baseY + randomOffsetY,
         },
@@ -204,7 +288,7 @@ export const useFlowStore = create((set, get) => ({
     try {
       const { nodes, edges } = get()
       const token = localStorage.getItem("token")
-      
+
       if (!token) {
         throw new Error("Authentication required")
       }
@@ -221,16 +305,43 @@ export const useFlowStore = create((set, get) => ({
           edges
         })
       })
-      
+
       const result = await response.json()
-      
-      if (response.ok) {
+
+      if (response.ok && result.workflow_id) {
         set({ currentWorkflowId: result.workflow_id })
         await get().loadWorkflows() // Refresh workflow list
         return { success: true, workflowId: result.workflow_id }
       } else {
-        return { success: false, error: result.error }
+        return { success: false, error: result.error || result.detail || "Could not save the workflow" }
       }
+    } catch (error) {
+      return { success: false, error: error.message }
+    }
+  },
+
+  /**
+   * Save changes to the open workflow in place. Without `nodes`/`edges` the canvas is saved;
+   * pass the stored ones to only rename it.
+   */
+  updateWorkflow: async ({ name, nodes, edges } = {}) => {
+    const { currentWorkflowId } = get()
+    if (!currentWorkflowId) return { success: false, error: "This workflow has not been saved yet" }
+    try {
+      const token = localStorage.getItem("token")
+      if (!token) throw new Error("Please sign in again")
+      const response = await fetch(`${API_BASE_URL}/workflows/${currentWorkflowId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
+        body: JSON.stringify({ name, nodes: nodes || get().nodes, edges: edges || get().edges }),
+      })
+      const result = await response.json()
+      // The server answers 200 with { error } when the update did not happen
+      if (!response.ok || result.error) {
+        return { success: false, error: result.error || result.detail || "Could not save the workflow" }
+      }
+      await get().loadWorkflows()
+      return { success: true }
     } catch (error) {
       return { success: false, error: error.message }
     }
@@ -240,9 +351,9 @@ export const useFlowStore = create((set, get) => ({
   loadWorkflows: async () => {
     try {
       const token = localStorage.getItem("token")
-      
+
       if (!token) {
-        return
+        return { success: false }
       }
 
       const response = await fetch(`${API_BASE_URL}/workflows`, {
@@ -250,14 +361,61 @@ export const useFlowStore = create((set, get) => ({
           "Authorization": `Bearer ${token}`
         }
       })
-      
+
       const result = await response.json()
-      
-      if (response.ok) {
+
+      if (response.ok && Array.isArray(result.workflows)) {
         set({ savedWorkflows: result.workflows })
+        return { success: true }
       }
+      return { success: false }
     } catch (error) {
       console.error("Failed to load workflows:", error)
+      return { success: false }
+    }
+  },
+
+  setWorkflowStatus: (status) => set({ workflowStatus: status }),
+
+  checkWorkflowStatus: async (workflowId) => {
+    try {
+      const token = localStorage.getItem("token")
+      if (!token) return { is_active: false, status: 'idle' }
+      const wfId = workflowId || get().currentWorkflowId || "current_canvas"
+      const res = await fetch(`${API_BASE_URL}/workflows/${wfId}/status`, {
+        headers: { "Authorization": `Bearer ${token}` }
+      })
+      if (res.ok) {
+        const data = await res.json()
+        const status = data.status || (data.is_active ? 'active' : 'idle')
+        set({ workflowStatus: status })
+        return data
+      }
+    } catch (e) {
+      console.warn("Failed to check workflow status", e)
+    }
+    return { is_active: false, status: 'idle' }
+  },
+
+  cancelWorkflowRun: async (workflowId) => {
+    try {
+      const token = localStorage.getItem("token")
+      if (!token) return { success: false, error: "Authentication required" }
+      const wfId = workflowId || get().currentWorkflowId || "current_canvas"
+      const res = await fetch(`${API_BASE_URL}/workflows/${wfId}/cancel`, {
+        method: "POST",
+        headers: { "Authorization": `Bearer ${token}` }
+      })
+      const data = await res.json()
+      if (res.ok) {
+        set({ workflowStatus: 'idle' })
+        get().loadWorkflows()
+        return { success: true, message: data.message }
+      } else {
+        return { success: false, error: data.error || data.detail || "Failed to cancel workflow" }
+      }
+    } catch (e) {
+      return { success: false, error: e.message }
     }
   },
 
@@ -266,13 +424,18 @@ export const useFlowStore = create((set, get) => ({
     try {
       const { savedWorkflows } = get()
       const workflow = savedWorkflows.find(w => w._id === workflowId)
-      
+
       if (workflow) {
         set({
+          editingStepId: null,
+          lastRun: null,
           nodes: workflow.nodes || [],
           edges: workflow.edges || [],
-          currentWorkflowId: workflowId
+          currentWorkflowId: workflowId,
+          workflowStatus: workflow.status || (workflow.is_active ? 'active' : 'idle'),
         })
+        // Check live backend status as well
+        get().checkWorkflowStatus(workflowId)
         return { success: true }
       } else {
         return { success: false, error: "Workflow not found" }
@@ -286,7 +449,7 @@ export const useFlowStore = create((set, get) => ({
   deleteWorkflow: async (workflowId) => {
     try {
       const token = localStorage.getItem("token")
-      
+
       if (!token) {
         throw new Error("Authentication required")
       }
@@ -297,25 +460,27 @@ export const useFlowStore = create((set, get) => ({
           "Authorization": `Bearer ${token}`
         }
       })
-      
+
       const result = await response.json()
-      
-      if (response.ok) {
+
+      // The server answers 200 with { error } when nothing was deleted
+      if (response.ok && !result.error) {
         // If the deleted workflow was currently loaded, clear it
         const { currentWorkflowId } = get()
         if (currentWorkflowId === workflowId) {
           set({
             nodes: [],
             edges: [],
-            currentWorkflowId: null
+            currentWorkflowId: null,
+            workflowStatus: 'idle',
           })
         }
-        
+
         // Refresh workflow list
         await get().loadWorkflows()
         return { success: true }
       } else {
-        return { success: false, error: result.error }
+        return { success: false, error: result.error || result.detail || "Could not delete the workflow" }
       }
     } catch (error) {
       return { success: false, error: error.message }
@@ -325,9 +490,12 @@ export const useFlowStore = create((set, get) => ({
   // Create new workflow
   newWorkflow: () => {
     set({
+      editingStepId: null,
+      lastRun: null,
       nodes: [],
       edges: [],
-      currentWorkflowId: null
+      currentWorkflowId: null,
+      workflowStatus: 'idle',
     })
   },
 
@@ -340,10 +508,31 @@ export const useFlowStore = create((set, get) => ({
     const styledEdges = (edges || []).map((e, i) => ({
       ...e,
       id: e.id || `te_${i}_${e.source}_${e.target}`,
-      markerEnd: { type: 'arrowclosed', color: '#ff6d6d', width: 20, height: 20 },
-      style: { stroke: '#ff6d6d', strokeWidth: 2 },
+      markerEnd: { type: 'arrowclosed', color: '#C9B8A6', width: 20, height: 20 },
+      style: { stroke: '#C9B8A6', strokeWidth: 2 },
       animated: false,
     }))
-    set({ nodes: positioned, edges: styledEdges, currentWorkflowId: null })
+    set({ nodes: positioned, edges: styledEdges, currentWorkflowId: null, editingStepId: null, lastRun: null })
+  },
+
+  fetchAvailableModels: async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/models`)
+      if (res.ok) {
+        const data = await res.json()
+        const models = data.models || []
+        if (models.length > 0) {
+          const currentChosen = get().model
+          const isStillValid = models.some(m => m.id === currentChosen)
+          set({
+            availableModels: models,
+            model: isStillValid ? currentChosen : (data.current_model || models[0].id)
+          })
+          return models
+        }
+      }
+    } catch (err) {
+      console.warn("Notice fetching live models:", err)
+    }
   },
 }))

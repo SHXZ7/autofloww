@@ -25,11 +25,11 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-FRAME_COUNT = 240
-SIZES = {"desktop": (1920, 1080), "mobile": (1080, 1920)}
+FRAME_COUNT = 120
+SIZES = {"desktop": (1600, 900), "mobile": (900, 1600)}
 SUPERSAMPLE = 1.5     # frames are drawn this much larger, then shrunk, for crisp edges
 TEXTURE_SCALE = 2     # card artwork is drawn at twice its layout size
-QUALITY = 86          # WebP quality
+QUALITY = 80          # WebP quality
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUTPUT = os.path.join(HERE, "..", "public", "hero")
 
@@ -803,7 +803,7 @@ def render(mode, u):
     if prompt_alpha > 0.01:
         typed = int(round(len(PROMPT) * ramp(u, 0.075, 0.215)))
         cards.append(dict(centre=PROMPT_CENTRE + vec(0, math.sin(u * 30) * 0.07, 0), w=5.6, h=5.6 * 520 / 1500,
-                          yaw=0.0, texture=prompt_texture(typed, int(u * 90) % 2 == 0 or 0.075 < u < 0.215),
+                          yaw=0.0, texture=prompt_texture(typed, int(u * 45) % 2 == 0 or 0.075 < u < 0.215),
                           alpha=prompt_alpha, state="prompt", wire=(1 - prompt_alpha) * prompt_alpha * 3,
                           spread=1 - prompt_alpha))
 
@@ -847,7 +847,7 @@ def render(mode, u):
             tone = CORAL if card["state"] == "running" else TEAL
             cv2.fillConvexPoly(halo, np.int32(screen / 4), tone, cv2.LINE_AA)
             halo = cv2.GaussianBlur(halo, (0, 0), (7 if card["state"] == "running" else 4.5) * camera.scale)
-            pulse = 0.85 + 0.25 * math.sin(u * 260) if card["state"] == "running" else 0.4
+            pulse = 0.85 + 0.25 * math.sin(u * 130) if card["state"] == "running" else 0.4
             canvas += cv2.resize(halo, (width, height)) * (pulse * card.get("shade", 1.0))
         if card["alpha"] > 0.01 and "index" in card:
             # Side faces give the card some thickness

@@ -14,13 +14,15 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDownIcon, ArrowRightIcon } from "@heroicons/react/24/outline"
 
-const FRAME_COUNT = 240
+const FRAME_COUNT = 120
 const TRACK_VH = 700
 // Change this after re-rendering, so browsers do not keep showing cached frames
-const FRAME_VERSION = 4
+const FRAME_VERSION = 5
 // Decoded frames are large, so only those around the current position are kept
 const DECODE_AHEAD = 8
 const DECODE_LIMIT = 28
+// Every this-many-th frame is fetched first, so any scroll position has a picture nearby
+const COARSE_STEP = 8
 // Which height of the frame stays put when it is cropped to fit the window (0 top, 1 bottom)
 const FOCUS_Y = 0.68
 
@@ -40,6 +42,14 @@ const within = (progress, part) => progress >= part.from && progress <= part.to
 /** The finished workflow, reused as the closing section's background. */
 export const lastFrameUrl = (set) => frameUrl(set, FRAME_COUNT - 1)
 
+/** Which captions belong on screen. A name, so the page re-renders only when it changes. */
+function sceneAt(progress) {
+  if (progress < 0.03) return "start"
+  if (within(progress, INTRO)) return "intro"
+  if (within(progress, OUTRO)) return "outro"
+  return String(STEPS.findIndex((step) => within(progress, step))) // "-1" between two captions
+}
+
 /** Subscribes to a CSS media query. Returns false while rendering on the server. */
 function useMediaQuery(query) {
   const subscribe = useCallback(
@@ -58,13 +68,14 @@ function useMediaQuery(query) {
 }
 
 /**
- * Draws the frame matching the scroll position and returns the position being shown.
+ * Draws the frame matching the scroll position and returns the scene being shown.
  *
- * Compressed frames are downloaded coarse-to-fine, so scrubbing works long before all of
- * them have arrived. They are decoded off the main thread, only near the current position.
+ * A few frames spread over the whole video are downloaded first, then those nearest the
+ * visitor's position, so scrubbing works long before all of them have arrived. Frames are
+ * decoded off the main thread, only near the current position.
  */
 function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
-  const [shown, setShown] = useState(0)
+  const [scene, setScene] = useState("start")
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -80,16 +91,40 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
     let drawn = ""
     let animation = 0
 
-    // Every 16th frame and the last one first, then the gaps between them
-    const order = new Set()
-    for (const step of [16, 8, 4, 2, 1]) {
-      for (let i = 0; i < FRAME_COUNT; i += step) order.add(i)
-      order.add(FRAME_COUNT - 1)
+    // Where the visitor is, and which way they are scrolling
+    let focus = 0
+    let direction = 1
+    const requested = new Set()
+    const coarse = []
+    for (let i = 0; i < FRAME_COUNT; i += COARSE_STEP) coarse.push(i)
+    coarse.push(FRAME_COUNT - 1)
+
+    /** The next frame to download, or -1 when all are on their way. */
+    const nextToDownload = () => {
+      while (coarse.length) {
+        const index = coarse.shift()
+        if (!requested.has(index)) return index
+      }
+      let best = -1
+      let bestCost = Infinity
+      for (let i = 0; i < FRAME_COUNT; i++) {
+        if (requested.has(i)) continue
+        const ahead = (i - focus) * direction
+        // Frames behind count as further away than frames ahead
+        const cost = ahead >= 0 ? ahead : -ahead * 3
+        if (cost < bestCost) {
+          best = i
+          bestCost = cost
+        }
+      }
+      return best
     }
-    const queue = [...order]
+
     const download = async () => {
-      while (!cancelled && queue.length) {
-        const index = queue.shift()
+      while (!cancelled) {
+        const index = nextToDownload()
+        if (index < 0) return
+        requested.add(index)
         try {
           const response = await fetch(frameUrl(set, index), { signal: abort.signal })
           if (response.ok) files[index] = await response.blob()
@@ -147,6 +182,8 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
       if (box.bottom < -window.innerHeight) return
 
       const wanted = Math.round(current * (FRAME_COUNT - 1))
+      focus = wanted
+      direction = heading
       const available = nearest(wanted, (i) => Boolean(files[i]))
       if (available >= 0) {
         decode(available, wanted)
@@ -157,18 +194,21 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
         }
       }
 
-      const ratio = Math.min(window.devicePixelRatio || 1, 2)
+      const index = nearest(wanted, (i) => decoded.has(i))
+      const image = decoded.get(index)
+      // No more canvas pixels than the frame can fill: the browser stretches it far more cheaply
+      const ratio = image
+        ? Math.min(window.devicePixelRatio || 1, 2, image.width / canvas.clientWidth, image.height / canvas.clientHeight)
+        : 1
       const width = Math.round(canvas.clientWidth * ratio)
       const height = Math.round(canvas.clientHeight * ratio)
-      const index = nearest(wanted, (i) => decoded.has(i))
       const key = `${index}:${width}x${height}`
-      if (index >= 0 && key !== drawn) {
+      if (image && key !== drawn) {
         drawn = key
         if (canvas.width !== width || canvas.height !== height) {
           canvas.width = width
           canvas.height = height
         }
-        const image = decoded.get(index)
         const scale = Math.max(width / image.width, height / image.height)
         const w = Math.round(image.width * scale)
         const h = Math.round(image.height * scale)
@@ -179,7 +219,7 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
         canvas.dataset.frame = String(index)
       }
       if (barRef.current) barRef.current.style.transform = `scaleX(${current})`
-      setShown(Math.round(current * 400) / 400)
+      setScene(sceneAt(current))
     }
     animation = requestAnimationFrame(tick)
 
@@ -191,7 +231,7 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
     }
   }, [trackRef, canvasRef, barRef, set])
 
-  return shown
+  return scene
 }
 
 // Parts of a caption slide in one after another
@@ -226,7 +266,7 @@ function Buttons({ primary, onStart, onLogin }) {
       <button
         type="button"
         onClick={onLogin}
-        className="rounded-full border border-white/25 bg-white/10 px-6 py-3.5 text-[15px] font-semibold text-[#F6F1EA] backdrop-blur-md transition-colors hover:bg-white/20"
+        className="rounded-full border border-white/25 bg-white/10 px-6 py-3.5 text-[15px] font-semibold text-[#F6F1EA] transition-colors hover:bg-white/20"
       >
         Log In
       </button>
@@ -256,10 +296,10 @@ function ScrollingHero({ onStart, onLogin }) {
   const canvasRef = useRef(null)
   const barRef = useRef(null)
   const set = portrait ? "mobile" : "desktop"
-  const progress = useScrubbedFrames(trackRef, canvasRef, barRef, set)
+  const scene = useScrubbedFrames(trackRef, canvasRef, barRef, set)
 
-  const intro = within(progress, INTRO)
-  const outro = within(progress, OUTRO)
+  const intro = scene === "start" || scene === "intro"
+  const outro = scene === "outro"
   const middle = !intro && !outro
 
   const skip = () => {
@@ -305,7 +345,7 @@ function ScrollingHero({ onStart, onLogin }) {
         {STEPS.map((step, i) => (
           <Layer
             key={step.title}
-            active={within(progress, step)}
+            active={scene === String(i)}
             className={`flex flex-col px-6 sm:px-10 ${portrait ? "items-center pt-[104px] text-center" : "justify-center"}`}
           >
             <div className={portrait ? "max-w-md" : "mx-auto w-full max-w-[1340px]"}>
@@ -336,7 +376,7 @@ function ScrollingHero({ onStart, onLogin }) {
           className={`pointer-events-none absolute bottom-6 flex flex-col items-center gap-2 whitespace-nowrap text-xs font-semibold uppercase tracking-[0.18em] text-[#F6F1EA]/70 transition-opacity duration-500 ${
             // On wide screens the prompt card fills the middle, so the hint sits to the side
             portrait ? "left-1/2 -translate-x-1/2" : "right-8"
-          } ${progress < 0.03 ? "opacity-100" : "opacity-0"}`}
+          } ${scene === "start" ? "opacity-100" : "opacity-0"}`}
         >
           Scroll to see it work
           <ArrowDownIcon className="w-4 h-4 animate-bounce" />
@@ -352,7 +392,7 @@ function ScrollingHero({ onStart, onLogin }) {
         <button
           type="button"
           onClick={skip}
-          className={`absolute bottom-3.5 right-4 rounded-full border border-white/20 bg-black/30 px-4 py-2 text-xs font-semibold text-[#F6F1EA]/85 backdrop-blur-md transition-opacity duration-500 hover:bg-white/15 sm:right-8 ${
+          className={`absolute bottom-3.5 right-4 rounded-full border border-white/20 bg-black/55 px-4 py-2 text-xs font-semibold text-[#F6F1EA]/85 transition-opacity duration-500 hover:bg-white/15 sm:right-8 ${
             middle ? "opacity-100" : "pointer-events-none opacity-0"
           }`}
           tabIndex={middle ? 0 : -1}

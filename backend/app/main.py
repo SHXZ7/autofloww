@@ -33,6 +33,7 @@ import time
 import shutil
 from .models.user import UserCreate, UserLogin, User, UserResponse
 from .auth.auth import hash_password, verify_password, create_access_token, get_current_user
+from .stats import check_password, collect_stats
 from .database.connection import connect_to_mongo, close_mongo_connection, get_database, db
 from bson import ObjectId
 from .database.user_operations import create_user, get_user_by_email, get_user_by_id, update_user_stats, update_last_login, update_user
@@ -1097,6 +1098,31 @@ async def trigger_webhook_workflow(key: str, request: Request):
 
     failed = bool(result.get("error")) or any(isinstance(v, str) and v.lower().startswith("error") for v in result.values())
     return {"message": "Workflow ran", "status": "failed" if failed else "success"}
+
+
+class StatsRequest(BaseModel):
+    password: str
+
+
+@app.post("/admin/stats")
+async def owner_stats(body: StatsRequest, request: Request):
+    """Usage counts for the server's owner, who set STATS_PASSWORD. Not tied to any user account."""
+    # Behind a proxy (Azure) the visitor is the last address the proxy added
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    address = forwarded or (request.client.host if request.client else "unknown")
+    outcome = check_password(body.password, address)
+    if outcome == "off":
+        raise HTTPException(status_code=503, detail="Stats are not set up. Set STATS_PASSWORD (8 characters or more) on the server.")
+    if outcome == "locked":
+        raise HTTPException(status_code=429, detail="Too many wrong passwords. Try again in 15 minutes.")
+    if outcome == "wrong":
+        raise HTTPException(status_code=401, detail="Wrong password.")
+    try:
+        stats = await collect_stats(get_database(), db.in_memory_mode)
+    except Exception as e:
+        print(f"Error collecting stats: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not read the stats.")
+    return JSONResponse(stats, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/schedule")

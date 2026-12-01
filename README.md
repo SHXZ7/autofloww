@@ -87,10 +87,11 @@ Put backend settings in `backend/.env` (it is git-ignored). The main ones:
 
 | Variable | What it does |
 | --- | --- |
-| `MONGODB_URL`, `DATABASE_NAME` | Database connection. Leave out, or set `FORCE_IN_MEMORY_DB=1`, to use the in-memory database |
+| `MONGODB_URL`, `DATABASE_NAME` | Database connection. Leave out, or set `FORCE_IN_MEMORY_DB=true`, to use the in-memory database |
 | `SECRET_KEY` | Signs sign-in tokens and webhook addresses. **Use a long, stable value in production**: changing it invalidates sessions and webhook addresses |
 | `API_KEY_ENCRYPTION_KEY` | Encrypts the API keys users save in Settings |
 | `APP_ENV` | Set to `production` when deployed. Then the server's own AI keys are not used for users' workflows, unless `ALLOW_SERVER_KEY_FALLBACK=1` |
+| `STATS_PASSWORD` | Turns on the private stats page at `/stats` (8 characters or more). Leave out to keep it off |
 | `FRONTEND_URL`, `FRONTEND_BASE_URL` | Where the frontend runs, for links and allowed origins |
 | `GOOGLE_OAUTH_REDIRECT_URI` | Callback address for connecting a Google account. The OAuth client itself goes in `backend/credentials.json` (git-ignored) |
 | `GROQ_API_KEY`, `OPENAI_API_KEY` | Server keys for drafting workflows and, outside production, for AI steps |
@@ -102,6 +103,10 @@ Put backend settings in `backend/.env` (it is git-ignored). The main ones:
 The frontend reads `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`), set in `frontend/.env.local`.
 
 Users add their own keys (OpenAI, Anthropic, Slack, Notion, Airtable, X, LinkedIn and others) on the Settings page, and connect Google from Settings or the setup guide.
+
+## Private stats
+
+Set `STATS_PASSWORD` on the backend, then open `/stats` on the frontend and enter it. The page shows counts only: users, sign-ups, workflows, runs, success rate and which steps are used or fail. It never shows names, emails, workflow contents or keys. Five wrong passwords from one address lock it for 15 minutes.
 
 ## Tests
 

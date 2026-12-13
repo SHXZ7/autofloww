@@ -1299,6 +1299,8 @@ async def generate_report_endpoint(report_data: dict):
     """Generate a report from provided data"""
     try:
         from services.report_generator import run_report_generator_node
+import utils.transport
+import utils.session
         result = await run_report_generator_node(report_data)
         return {"message": result}
     except Exception as e:

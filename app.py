@@ -18,5 +18,3 @@ except ImportError as e:
     print(f"Import error: {e}")
     # Try alternative import path
     from backend.app.main import app
-import utils.transport
-import utils.session

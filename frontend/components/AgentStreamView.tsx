@@ -39,7 +39,28 @@ function plural(count: number, word: string) {
 }
 
 function timeOf(at: number) {
-  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const date = new Date(at);
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return date.toDateString() === new Date().toDateString()
+    ? time
+    : `${date.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+const GMAIL_CHECK_STATUS: Record<string, string> = {
+  no_new: "No new matching email",
+  found: "Found a matching email",
+  disconnected: "Connect Google in Settings",
+  error: "Couldn’t check Gmail",
+};
+
+function deliverySummary(type: string, text: string) {
+  if (type === "google_sheets") {
+    const appended = text.match(/\bAppended (\d+) row/i);
+    if (appended) return `${plural(Number(appended[1]), "row")} added to Google Sheets`;
+    if (/\bNo new rows\b/i.test(text)) return "No new rows to add";
+  }
+  if (type === "discord" && /message sent/i.test(text)) return "Message sent to Discord";
+  return "";
 }
 
 export function AgentStreamView({
@@ -53,6 +74,7 @@ export function AgentStreamView({
 }: AgentStreamViewProps) {
   const workflowStatus = useFlowStore((s: any) => s.workflowStatus);
   const lastRun = useFlowStore((s: any) => s.lastRun);
+  const gmailCheck = useFlowStore((s: any) => s.gmailCheck);
 
   const isDraft = Boolean(pendingWorkflow?.nodes?.length);
   const steps = useMemo(
@@ -65,6 +87,7 @@ export function AgentStreamView({
   const states = steps.map((step: any) => resultState(results[step.id]));
   const failed = states.filter((s: any) => s?.state === "error").length;
   const finished = states.filter((s: any) => s?.state === "done").length;
+  const showGmailCheck = !isDraft && steps.some((step: any) => step.type === "gmail_trigger");
 
   // Leave room for the chat bar docked over the bottom of this view
   const bottomRoom = isDraft ? (isMobile ? 420 : 340) : isMobile ? 300 : 220;
@@ -83,9 +106,10 @@ export function AgentStreamView({
     subtitle = "Nothing has run yet. Check each step, then add the draft to the canvas.";
   } else if (lastRun) {
     title = `Your workflow: ${plural(steps.length, "step")}`;
+    const label = lastRun.source === "gmail" ? "Last Gmail-triggered run" : "Last run";
     subtitle = failed
-      ? `Last run at ${timeOf(lastRun.at)}: ${plural(failed, "step")} failed, ${finished} done.`
-      : `Last run at ${timeOf(lastRun.at)}: ${finished} of ${steps.length} steps done.`;
+      ? `${label} at ${timeOf(lastRun.at)}. ${plural(failed, "step")} failed, ${finished} done.`
+      : `${label} at ${timeOf(lastRun.at)}. ${finished} of ${steps.length} steps done.`;
   } else {
     title = `Your workflow: ${plural(steps.length, "step")}`;
     subtitle = workflowStatus === "active" ? "Live. It runs on its own when its trigger fires." : "Not run yet. Press Run to try it.";
@@ -112,6 +136,18 @@ export function AgentStreamView({
               )}
             </div>
             <p className="mt-1 text-[13px] leading-relaxed text-[#7A6A5E]">{subtitle}</p>
+            {showGmailCheck && (gmailCheck || lastRun?.subject) && (
+              <div className="mt-2 space-y-1 text-[12.5px] leading-relaxed text-[#69564B]" aria-live="polite">
+                {lastRun?.subject && <p><span className="font-semibold">Email in last run</span> · {lastRun.subject}</p>}
+                {gmailCheck && (
+                  <p>
+                    <span className="font-semibold">Gmail checked at {timeOf(gmailCheck.at)}</span>
+                    {" · "}{GMAIL_CHECK_STATUS[gmailCheck.status]}
+                    {gmailCheck.status === "found" && gmailCheck.subject !== lastRun?.subject ? ` · ${gmailCheck.subject}` : ""}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
           {isGenerating && steps.length > 0 && (
             <span className="shrink-0 inline-flex items-center gap-1.5 text-[12px] font-medium text-[#7A6A5E]">
@@ -140,6 +176,7 @@ export function AgentStreamView({
             const name = stepName(step);
             const summary = stepSummary(step.type, step.data || {});
             const result = states[index];
+            const delivered = result?.state === "done" ? deliverySummary(step.type, result.text) : "";
             const last = index === steps.length - 1;
             return (
               <li key={step.id || index} className="group relative flex gap-3 px-2 py-2.5 rounded-xl hover:bg-[#FBF8F4]">
@@ -158,6 +195,7 @@ export function AgentStreamView({
                     {name !== kind.label && <span className="shrink-0 text-[12px] text-[#A4968A]">{kind.label}</span>}
                   </div>
                   {summary && <p className="truncate text-[12.5px] text-[#7A6A5E] mt-0.5">{summary}</p>}
+                  {delivered && <p className="mt-1 text-[12.5px] font-medium text-[#1F7A4D]">{delivered}</p>}
                   {result?.state === "error" && (
                     <p className="mt-1.5 rounded-lg bg-[#FDECEA] px-2.5 py-1.5 text-[12px] leading-snug text-[#B42318] line-clamp-3 break-words">
                       {result.text.replace(/^error:?\s*/i, "")}

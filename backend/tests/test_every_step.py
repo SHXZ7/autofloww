@@ -117,6 +117,28 @@ class EveryStepTests(unittest.IsolatedAsyncioTestCase):
         self.assertWorked(first)
         self.assertWorked(second)
 
+    async def test_sheet_preserves_original_lead_fields_from_the_webhook(self):
+        lead = {
+            "name": "Alex Taylor", "email": "alex@example.test",
+            "company": "Example Co", "interest": "Team demo",
+        }
+        ai_result = "**Lead Score:** 81 / 100**\n\n**Reasoning**\nGood fit.\n\n**Qualification Status:** Qualified"
+        with (
+            patch.object(runner.AINodeExecutor, "execute", new=AsyncMock(return_value=runner.ExecutionResult(True, ai_result))),
+            patch.object(runner, "write_to_sheet", return_value="Google Sheets updated successfully") as write,
+        ):
+            result = await self.run_flow(
+                [("hook", "webhook", {"method": "POST", "webhook_payload": lead}),
+                 ("ai", "gpt", {"prompt": "Score the lead"}), ("sh", "google_sheets", {"range": ""})],
+                [("hook", "ai"), ("ai", "sh")],
+            )
+        self.assertWorked(result, "sh")
+        self.assertTrue(write.call_args.kwargs["lead_log"])
+        self.assertEqual(write.call_args.kwargs["values"], [
+            ["Name", "Email", "Company", "Interest", "Score", "Reasoning"],
+            ["Alex Taylor", "alex@example.test", "Example Co", "Team demo", 81, "Good fit."],
+        ])
+
     async def test_webhook_payload_reaches_the_next_steps(self):
         results = await self.run_flow(
             [("hook", "webhook", {"method": "POST", "webhook_payload": {"name": "Ada", "email": "ada@example.test"}}), ("ai", "gpt", {"prompt": "Score this lead"})],

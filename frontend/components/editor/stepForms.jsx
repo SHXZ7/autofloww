@@ -137,7 +137,7 @@ function SheetsForm({ data, set }) {
   return (
     <>
       <TextField label="Spreadsheet ID" value={data.spreadsheet_id} onChange={(value) => set({ spreadsheet_id: value })} mono placeholder="Leave empty to create one" help="The long code in the sheet's web address. Leave empty and AutoFlow finds or creates an “AutoFlow Automations” sheet." />
-      <TextField label="Where to write" value={data.range} onChange={(value) => set({ range: value })} mono placeholder="Sheet1!A1" help="Sheet name and first cell. New rows are added below." />
+      <TextField label="Where to write" value={data.range} onChange={(value) => set({ range: value })} mono placeholder="First tab (automatic)" help="Leave blank to append to the first visible tab, or enter a tab name or cell range." />
       <TextArea label="Row values" value={values} onChange={(value) => set({ values: value.split(",").map((v) => v.trim()) })} rows={2} placeholder="Leave empty to use what earlier steps found" help="Separate values with commas." />
     </>
   )

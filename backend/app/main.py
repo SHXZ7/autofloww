@@ -23,7 +23,7 @@ from .prompts.workflow_prompt import (
     ALLOWED_GENERATION_NODE_TYPES,
     NODE_DATA_FIELDS,
 )
-from .core.runner import run_workflow_engine
+from .core.runner import SkipSignal, run_workflow_engine
 from services.gpt import run_gpt_node, fetch_live_models
 from fastapi.middleware.cors import CORSMiddleware
 from services.scheduler import schedule_workflow
@@ -38,7 +38,7 @@ from .database.connection import connect_to_mongo, close_mongo_connection, get_d
 from bson import ObjectId
 from .database.user_operations import create_user, get_user_by_email, get_user_by_id, update_user_stats, update_last_login, update_user
 from .database.workflow_operations import save_workflow, get_user_workflows, update_workflow, delete_workflow, save_execution_history, get_execution_history
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import uuid
 from .auth.email_service import send_password_reset_email
 from services.api_key_manager import get_user_api_manager
@@ -286,7 +286,71 @@ async def _record_run(user_id: str, workflow_id: Optional[str], name: str, nodes
         print(f"Warning: Could not update user stats: {str(e)}")
 
 
-async def _run_automatically(user_id: str, flow: Workflow, nodes: Optional[List[Node]] = None) -> Dict[str, Any]:
+def _track_gmail_check(user_id: str, workflow_id: Optional[str], status: str, subject: str = "") -> None:
+    run_info = active_workflow_runs.get(_active_run_key(user_id, workflow_id))
+    if run_info is not None:
+        run_info["gmail_check"] = {"at": time.time_ns() // 1_000_000, "status": status, "subject": subject}
+
+
+def _publish_run(user_id: str, workflow_id: Optional[str], result: Dict[str, Any], source: str, subject: str = ""):
+    run = {"at": time.time_ns() // 1_000_000, "results": result, "source": source, "subject": subject}
+    run_info = active_workflow_runs.get(_active_run_key(user_id, workflow_id))
+    if run_info is not None:
+        run_info["last_run"] = run
+    return run
+
+
+def _did_work(result: Dict[str, Any]) -> bool:
+    return any(not isinstance(value, SkipSignal) for value in result.values())
+
+
+async def _restore_gmail_run(user_id: str, flow: Workflow) -> Dict[str, str]:
+    """Restore the latest real Gmail run across restarts, including an unsaved canvas."""
+    nodes = {(node.id, node.type) for node in flow.nodes}
+    edges = {(edge.source, edge.target) for edge in flow.edges}
+    triggers = {node.id: node.data for node in flow.nodes if node.type == "gmail_trigger"}
+    for record in await get_execution_history(user_id, limit=25):
+        if (record.get("workflow_id") or None) != flow.workflow_id:
+            continue
+        previous_nodes = {node["id"]: node for node in record.get("nodes", [])}
+        if nodes != {(key, node["type"]) for key, node in previous_nodes.items()}:
+            continue
+        if edges != {(edge["source"], edge["target"]) for edge in record.get("edges", [])}:
+            continue
+        if not flow.workflow_id and any(
+            {key: value for key, value in previous_nodes[node.id].get("data", {}).items()
+             if key not in {"trigger_payload", "trigger_checked"}}
+            != {key: value for key, value in node.data.items() if key != "trigger_checked"}
+            for node in flow.nodes
+        ):
+            continue
+        if any(
+            (data.get("query", ""), data.get("label_filter", "INBOX")) != (
+                previous_nodes[key].get("data", {}).get("query", ""),
+                previous_nodes[key].get("data", {}).get("label_filter", "INBOX"),
+            ) for key, data in triggers.items()
+        ):
+            continue
+        results = record.get("result", {})
+        ids = {}
+        subject = ""
+        for node_id in triggers:
+            output = str(results.get(node_id, ""))
+            message_id = re.search(r"\nMessage ID: ([^\n]+)$", output)
+            if output.startswith("Gmail trigger fired.") and message_id:
+                ids[node_id] = message_id[1]
+                subject = output.partition("\nSubject: ")[2].split("\n", 1)[0]
+        if ids:
+            at = record["created_at"]
+            stamp = int((at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp() * 1000)
+            state = active_workflow_runs[_active_run_key(user_id, flow.workflow_id)]
+            state["last_run"] = {"at": stamp, "results": results, "source": "gmail", "subject": subject}
+            return ids
+    return {}
+
+async def _run_automatically(
+    user_id: str, flow: Workflow, nodes: Optional[List[Node]] = None, *, gmail_subject: Optional[str] = None,
+) -> Dict[str, Any]:
     """Run a workflow started by a schedule, an email or a webhook, and record it."""
     start = time.time()
     run_nodes = nodes if nodes is not None else copy.deepcopy(flow.nodes)
@@ -294,6 +358,10 @@ async def _run_automatically(user_id: str, flow: Workflow, nodes: Optional[List[
         result = await run_workflow_engine(run_nodes, flow.edges, user_id)
     except Exception as e:
         result = {"error": f"Workflow execution failed: {str(e)}"}
+    if gmail_subject is not None:
+        if not _did_work(result):
+            return result
+        _publish_run(user_id, flow.workflow_id, result, "gmail", gmail_subject)
     await _record_run(user_id, flow.workflow_id, flow.name or "Unnamed Workflow", run_nodes, flow.edges,
                       result, int((time.time() - start) * 1000))
     return result
@@ -677,10 +745,12 @@ def _gmail_state_key(user_id: str, workflow_id: str, node_id: str) -> str:
 
 async def _run_gmail_listener_once(workflow_id: str, node_id: str, user_id: str):
     """Poll Gmail for new email and run workflow only on new messages."""
+    record_workflow_id = None
     try:
         workflow = trigger_workflows.get(workflow_id)
         if not workflow:
             return
+        record_workflow_id = workflow.workflow_id
 
         trigger_node = next((n for n in workflow.nodes if n.id == node_id and n.type == "gmail_trigger"), None)
         if not trigger_node:
@@ -692,14 +762,16 @@ async def _run_gmail_listener_once(workflow_id: str, node_id: str, user_id: str)
         # Gmail trigger should listen to the logged-in user's connected mailbox only.
         # Do not fall back to env/file tokens here to avoid cross-account behavior.
         if not token_json:
+            _track_gmail_check(user_id, record_workflow_id, "disconnected")
             print(f"⚠️ Gmail listener skipped for user {user_id}: no user Gmail token connected")
             return
 
         query = (trigger_node.data or {}).get("query", "")
         label_filter = (trigger_node.data or {}).get("label_filter", "INBOX")
 
-        event = await fetch_latest_email_event(token_json=token_json, query=query, label=label_filter)
+        event = await fetch_latest_email_event(token_json=token_json, query=query, label=label_filter, raise_on_error=True)
         if not event:
+            _track_gmail_check(user_id, record_workflow_id, "no_new")
             return
 
         state_key = _gmail_state_key(user_id, workflow_id, node_id)
@@ -714,11 +786,14 @@ async def _run_gmail_listener_once(workflow_id: str, node_id: str, user_id: str)
             else:
                 gmail_trigger_state[state_key] = latest_message_id
                 print(f"📩 Gmail trigger initialized for {state_key} (historical read email: {latest_message_id})")
+                _track_gmail_check(user_id, record_workflow_id, "no_new")
                 return
         elif previous_message_id == latest_message_id:
+            _track_gmail_check(user_id, record_workflow_id, "no_new")
             return
 
         gmail_trigger_state[state_key] = latest_message_id
+        _track_gmail_check(user_id, record_workflow_id, "found", event.get("subject") or "")
 
         flow_payload = {
             "name": workflow.name,
@@ -733,10 +808,15 @@ async def _run_gmail_listener_once(workflow_id: str, node_id: str, user_id: str)
                 break
 
         validated_flow = _validate_workflow_payload(_sanitize_workflow_payload(flow_payload))
-        result = await _run_automatically(user_id, workflow, validated_flow.nodes)
+        result = await _run_automatically(
+            user_id, workflow, validated_flow.nodes, gmail_subject=event.get("subject") or "",
+        )
+        if not _did_work(result):
+            _track_gmail_check(user_id, record_workflow_id, "no_new")
         print(f"✅ Gmail trigger fired workflow {workflow_id}: {result}")
 
     except Exception as e:
+        _track_gmail_check(user_id, record_workflow_id, "error")
         print(f"❌ Gmail listener error for workflow {workflow_id}: {str(e)}")
 
 
@@ -953,7 +1033,11 @@ async def run_workflow(flow_data: dict, current_user_id: str = Depends(get_curre
 
     # Mark workflow run state
     if has_triggers:
+        canvas_id = flow_data.get("canvas_activity_id")
+        same_canvas = flow.workflow_id or canvas_id == current_run.get("canvas_activity_id")
         active_workflow_runs[wf_key] = {
+            **(current_run if same_canvas else {}),
+            "canvas_activity_id": canvas_id,
             "status": "active",
             "is_active": True,
             "job_ids": registered_job_ids,
@@ -974,25 +1058,38 @@ async def run_workflow(flow_data: dict, current_user_id: str = Depends(get_curre
 
     # For gmail_trigger nodes, pre-fetch latest email so manual run executes immediately with real data
     # and update the trigger state so subsequent listener polls only fire on newer emails.
+    gmail_subjects: Dict[str, str] = {}
     if has_gmail_trigger:
+        gmail_nodes = [node for node in flow.nodes if node.type == "gmail_trigger"]
+        for node in gmail_nodes:
+            node.data["trigger_checked"] = True
         try:
+            restored_ids = (
+                await _restore_gmail_run(current_user_id, flow)
+                if not active_workflow_runs[wf_key].get("last_run") else {}
+            )
             api_manager = await get_user_api_manager(current_user_id)
             token_json = await api_manager.get_gmail_token_json() if api_manager else None
             if token_json:
-                for node in flow.nodes:
-                    if node.type == "gmail_trigger":
-                        query = (node.data or {}).get("query", "")
-                        label_filter = (node.data or {}).get("label_filter", "INBOX")
-                        event = await fetch_latest_email_event(token_json=token_json, query=query, label=label_filter)
-                        if event:
-                            if node.data is None:
-                                node.data = {}
-                            node.data["trigger_payload"] = event
-                            job_id = _job_id("gmail", current_user_id, flow.workflow_id, node.id)
-                            state_key = _gmail_state_key(current_user_id, job_id, node.id)
-                            gmail_trigger_state[state_key] = event.get("message_id", "")
-                            print(f"📩 Injected latest email ({event.get('subject')}) into Gmail trigger node {node.id}")
+                for node in gmail_nodes:
+                    query = node.data.get("query", "")
+                    label_filter = node.data.get("label_filter", "INBOX")
+                    event = await fetch_latest_email_event(token_json=token_json, query=query, label=label_filter, raise_on_error=True)
+                    if not event:
+                        _track_gmail_check(current_user_id, flow.workflow_id, "no_new")
+                        continue
+                    job_id = _job_id("gmail", current_user_id, flow.workflow_id, node.id)
+                    gmail_trigger_state[_gmail_state_key(current_user_id, job_id, node.id)] = event.get("message_id", "")
+                    if restored_ids.get(node.id) == event.get("message_id"):
+                        _track_gmail_check(current_user_id, flow.workflow_id, "no_new")
+                        continue
+                    node.data["trigger_payload"] = event
+                    gmail_subjects[node.id] = event.get("subject") or ""
+                    _track_gmail_check(current_user_id, flow.workflow_id, "found", gmail_subjects[node.id])
+            else:
+                _track_gmail_check(current_user_id, flow.workflow_id, "disconnected")
         except Exception as e:
+            _track_gmail_check(current_user_id, flow.workflow_id, "error")
             print(f"⚠️ Error preparing Gmail trigger node for execution: {str(e)}")
 
     workflow_name = flow.name or "Unnamed Workflow"
@@ -1028,6 +1125,7 @@ async def run_workflow(flow_data: dict, current_user_id: str = Depends(get_curre
         for node in flow.nodes:
             if node.type == "gmail_trigger" and node.data:
                 node.data.pop("trigger_payload", None)
+                node.data.pop("trigger_checked", None)
 
         # If single-shot (no persistent background triggers), release the active lock upon run completion
         if not has_triggers:
@@ -1040,17 +1138,30 @@ async def run_workflow(flow_data: dict, current_user_id: str = Depends(get_curre
 
     duration_ms = int((time.time() - start_time) * 1000)
 
-    await _record_run(current_user_id, flow.workflow_id, workflow_name, flow.nodes, flow.edges, result, duration_ms)
+    gmail_subject = next((subject for node_id, subject in gmail_subjects.items() if not isinstance(result.get(node_id), SkipSignal)), None)
+    gmail_activity = active_workflow_runs.get(wf_key, {})
+    if gmail_subjects and gmail_subject is None and gmail_activity.get("gmail_check", {}).get("status") == "found":
+        _track_gmail_check(current_user_id, flow.workflow_id, "no_new")
+    last_run = None
+    if not has_gmail_trigger or _did_work(result):
+        last_run = _publish_run(
+            current_user_id, flow.workflow_id, result, "manual", gmail_subject or "",
+        )
+        await _record_run(current_user_id, flow.workflow_id, workflow_name, flow.nodes, flow.edges, result, duration_ms)
 
     if result.get("error"):
         return {
             "error": result["error"],
+            "last_run": last_run,
+            "gmail_check": gmail_activity.get("gmail_check"),
             "is_active": has_triggers,
             "status": "active" if has_triggers else "idle",
             "webhooks": webhook_keys,
         }
     return {
         "message": result,
+        "last_run": last_run,
+        "gmail_check": gmail_activity.get("gmail_check"),
         "is_active": has_triggers,
         "status": "active" if has_triggers else "idle",
         # Step id -> secret key; the address is <API>/webhook/trigger/<key>
@@ -1190,6 +1301,7 @@ async def cancel_workflow_run(workflow_id: str, current_user_id: str = Depends(g
 
         # Reset active status in memory
         active_workflow_runs[wf_key] = {
+            **active_workflow_runs.get(wf_key, {}),
             "status": "idle",
             "is_active": False,
             "job_ids": [],
@@ -1237,6 +1349,8 @@ async def get_workflow_status(workflow_id: str, current_user_id: str = Depends(g
         "status": status,
         "started_at": run_info.get("started_at"),
         "active_jobs": active_jobs,
+        "last_run": run_info.get("last_run"),
+        "gmail_check": run_info.get("gmail_check"),
     }
 
 @app.get("/schedule/list")

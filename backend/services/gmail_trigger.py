@@ -95,10 +95,14 @@ async def fetch_latest_email_event(
     token_json: Optional[str],
     query: str = "",
     label: str = "INBOX",
+    *,
+    raise_on_error: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Fetch latest Gmail message metadata and body that matches node filters."""
     creds = _load_credentials(token_json)
     if not creds:
+        if raise_on_error:
+            raise RuntimeError("Gmail credentials unavailable")
         print("Gmail trigger: credentials unavailable")
         return None
 
@@ -154,6 +158,8 @@ async def fetch_latest_email_event(
         }
     except Exception as e:
         print(f"Gmail trigger: fetch failed: {str(e)}")
+        if raise_on_error:
+            raise
         return None
 
 

@@ -146,7 +146,7 @@ export function stepSummary(type, data = {}) {
     case "slack": return data.channel ? `#${String(data.channel).replace(/^#/, "")}` : "Your default channel"
     case "discord": return data.webhook_url ? "Posts to your channel" : "Uses the webhook in Settings"
     case "whatsapp": return data.to ? `To ${data.to}` : "No number yet"
-    case "google_sheets": return pick(data.range, "No range yet")
+    case "google_sheets": return pick(data.range, "First visible tab")
     case "file_upload": return pick(data.name, "File from an earlier step")
     case "notion": return pick(data.title, "Database found automatically")
     case "airtable": return pick(data.table_name, "Table found automatically")

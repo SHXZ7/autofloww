@@ -10,7 +10,10 @@ export const useFlowStore = create((set, get) => ({
   edges: [],
   model: "openai/gpt-oss-120b",
   currentWorkflowId: null,
+  activeWorkflowKey: null,
+  canvasActivityId: nanoid(),
   workflowStatus: 'idle',
+  gmailCheck: null,
   savedWorkflows: [],
   // The step whose settings panel is open
   editingStepId: null,
@@ -80,6 +83,13 @@ export const useFlowStore = create((set, get) => ({
   setEditingStep: (id) => set({ editingStepId: id }),
 
   setLastRun: (results) => set({ lastRun: results ? { at: Date.now(), results } : null }),
+
+  applyWorkflowActivity: ({ last_run: lastRun, gmail_check: gmailCheck }) => set((state) => ({
+    lastRun: lastRun && (!state.lastRun || lastRun.at >= state.lastRun.at) ? lastRun : state.lastRun,
+    gmailCheck: gmailCheck && (!state.gmailCheck || gmailCheck.at >= state.gmailCheck.at) ? gmailCheck : state.gmailCheck,
+  })),
+
+  setActiveWorkflowKey: (key) => set({ activeWorkflowKey: key }),
 
   /** Remove a step and every connection to it. */
   removeNode: (id) =>
@@ -156,7 +166,7 @@ export const useFlowStore = create((set, get) => ({
         nodeData = {
           label: "Google Sheets",
           spreadsheet_id: "",
-          range: "Sheet1!A1",
+          range: "",
           values: [],
         }
       } else if (type === "schedule") {
@@ -377,22 +387,27 @@ export const useFlowStore = create((set, get) => ({
 
   setWorkflowStatus: (status) => set({ workflowStatus: status }),
 
-  checkWorkflowStatus: async (workflowId) => {
+  checkWorkflowStatus: async (workflowId, signal) => {
     try {
       const token = localStorage.getItem("token")
       if (!token) return { is_active: false, status: 'idle' }
-      const wfId = workflowId || get().currentWorkflowId || "current_canvas"
+      const wfId = workflowId || get().activeWorkflowKey || get().currentWorkflowId || "current_canvas"
       const res = await fetch(`${API_BASE_URL}/workflows/${wfId}/status`, {
-        headers: { "Authorization": `Bearer ${token}` }
+        headers: { "Authorization": `Bearer ${token}` },
+        signal,
+        cache: "no-store",
       })
       if (res.ok) {
         const data = await res.json()
         const status = data.status || (data.is_active ? 'active' : 'idle')
-        set({ workflowStatus: status })
+        const selected = get().activeWorkflowKey || get().currentWorkflowId || "current_canvas"
+        if (signal?.aborted || wfId !== selected) return data
+        set({ workflowStatus: status, activeWorkflowKey: status === 'active' ? wfId : null })
+        get().applyWorkflowActivity(data)
         return data
       }
     } catch (e) {
-      console.warn("Failed to check workflow status", e)
+      if (!signal?.aborted) console.warn("Failed to check workflow status", e)
     }
     return { is_active: false, status: 'idle' }
   },
@@ -401,14 +416,14 @@ export const useFlowStore = create((set, get) => ({
     try {
       const token = localStorage.getItem("token")
       if (!token) return { success: false, error: "Authentication required" }
-      const wfId = workflowId || get().currentWorkflowId || "current_canvas"
+      const wfId = get().activeWorkflowKey || workflowId || get().currentWorkflowId || "current_canvas"
       const res = await fetch(`${API_BASE_URL}/workflows/${wfId}/cancel`, {
         method: "POST",
         headers: { "Authorization": `Bearer ${token}` }
       })
       const data = await res.json()
       if (res.ok) {
-        set({ workflowStatus: 'idle' })
+        set({ workflowStatus: 'idle', activeWorkflowKey: null })
         get().loadWorkflows()
         return { success: true, message: data.message }
       } else {
@@ -429,6 +444,9 @@ export const useFlowStore = create((set, get) => ({
         set({
           editingStepId: null,
           lastRun: null,
+          gmailCheck: null,
+          activeWorkflowKey: null,
+          canvasActivityId: nanoid(),
           nodes: workflow.nodes || [],
           edges: workflow.edges || [],
           currentWorkflowId: workflowId,
@@ -472,6 +490,9 @@ export const useFlowStore = create((set, get) => ({
             nodes: [],
             edges: [],
             currentWorkflowId: null,
+            activeWorkflowKey: null,
+            lastRun: null,
+            gmailCheck: null,
             workflowStatus: 'idle',
           })
         }
@@ -492,6 +513,9 @@ export const useFlowStore = create((set, get) => ({
     set({
       editingStepId: null,
       lastRun: null,
+      gmailCheck: null,
+      activeWorkflowKey: null,
+      canvasActivityId: nanoid(),
       nodes: [],
       edges: [],
       currentWorkflowId: null,
@@ -512,7 +536,10 @@ export const useFlowStore = create((set, get) => ({
       style: { stroke: '#C9B8A6', strokeWidth: 2 },
       animated: false,
     }))
-    set({ nodes: positioned, edges: styledEdges, currentWorkflowId: null, editingStepId: null, lastRun: null })
+    set({
+      nodes: positioned, edges: styledEdges, currentWorkflowId: null, editingStepId: null, lastRun: null,
+      gmailCheck: null, activeWorkflowKey: null, canvasActivityId: nanoid(), workflowStatus: 'idle',
+    })
   },
 
   fetchAvailableModels: async () => {

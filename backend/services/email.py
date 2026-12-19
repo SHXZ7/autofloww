@@ -13,6 +13,8 @@ import json
 from typing import List, Dict, Any, Optional
 import asyncio
 
+from .email_format import render_workflow_email
+
 
 def _is_truthy(value: Optional[str]) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
@@ -75,7 +77,7 @@ async def run_email_node(email_data):
         
         # Add attachment info to body if attachments exist
         if attachments:
-            body += "\n\n--- Workflow Attachments ---\n"
+            body += "\n\n## Workflow attachments\n\n"
             for i, attachment in enumerate(attachments, 1):
                 if attachment.get("type") == "file" and attachment.get("path"):
                     body += f"{i}. {attachment.get('name', 'File')}: Local file attached\n"
@@ -105,39 +107,11 @@ async def run_email_node(email_data):
         if bcc_email:
             message["Bcc"] = bcc_email
         
-        # Add body with HTML support for better AI content formatting
-        if "<html>" in body.lower() or "<p>" in body.lower() or "**" in body:
-            # Format the body for HTML if it contains AI content
-            html_body = body
-            
-            # Convert markdown-style formatting to HTML
-            html_body = html_body.replace("**", "<strong>").replace("**", "</strong>")
-            html_body = html_body.replace("--- AI Generated Content ---", 
-                                        "<h3 style='color: #00D4FF; border-bottom: 2px solid #00D4FF;'>🤖 AI Generated Content</h3>")
-            html_body = html_body.replace("--- Parsed Document Content ---", 
-                                        "<h3 style='color: #FF6B35; border-bottom: 2px solid #FF6B35;'>📄 Parsed Document Content</h3>")
-            
-            # Add line breaks
-            html_body = html_body.replace("\n", "<br>")
-            
-            # Wrap in basic HTML
-            html_body = f"""
-            <html>
-            <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-                {html_body}
-                <br><br>
-                <hr style="border: 1px solid #eee;">
-                <p style="font-size: 12px; color: #666;">
-                    This email was sent automatically by AutoFlow.
-                </p>
-            </body>
-            </html>
-            """
-            
-            message.attach(MIMEText(html_body, "html"))
-        else:
-            # Plain text email
-            message.attach(MIMEText(body, "plain"))
+        html_body = render_workflow_email(body)
+        alternatives = MIMEMultipart("alternative")
+        alternatives.attach(MIMEText(body, "plain", "utf-8"))
+        alternatives.attach(MIMEText(html_body, "html", "utf-8"))
+        message.attach(alternatives)
         
         # Enhanced attachment handling
         attachment_count = 0
@@ -220,16 +194,6 @@ async def run_email_node(email_data):
             msg += f" via {via}"
             return msg
 
-        # Extract built body from the MIME message object
-        def _get_body_content():
-            for part in message.walk():
-                ct = part.get_content_type()
-                if ct in ("text/html", "text/plain") and not part.get_filename():
-                    return part.get_payload(decode=True).decode("utf-8", errors="replace"), ct == "text/html"
-            return body, False
-
-        email_body_content, is_html = _get_body_content()
-
         import aiohttp
 
         # 1. Gmail API (per-user token in production)
@@ -285,8 +249,9 @@ async def run_email_node(email_data):
                     "from": "AutoFlow <onboarding@resend.dev>",
                     "to": [to_email],
                     "subject": subject,
+                    "html": html_body,
+                    "text": body,
                 }
-                resend_payload["html" if is_html else "text"] = email_body_content
                 if cc_email:
                     resend_payload["cc"] = [cc_email]
                 if bcc_email:

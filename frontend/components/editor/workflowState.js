@@ -44,6 +44,12 @@ export function runSummary(result, seconds) {
         detail: errors[0].slice(0, 180),
       }
     }
+    if (result.gmail_check?.status === "no_new" && !result.last_run) {
+      return { type: "info", text: "Gmail checked", detail: "No new matching email. AutoFlow is still listening." }
+    }
+    if (["error", "disconnected"].includes(result.gmail_check?.status)) {
+      return { type: "error", text: "Gmail check failed", detail: "Check your Google connection in Settings." }
+    }
     return {
       type: "info",
       text: "Your workflow is live",

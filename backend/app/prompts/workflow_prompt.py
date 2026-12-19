@@ -14,7 +14,8 @@ AVAILABLE NODES AND EXACT DATA FIELDS:
 - discord: { "label": "Discord Node", "webhook_url": "", "message": "", "username": "AutoFlow Bot" }
 - whatsapp: { "label": "WhatsApp Node", "to": "", "message": "" }
 - webhook: { "label": "WEBHOOK Node", "method": "POST", "description": "" }
-- google_sheets: { "label": "Google Sheets Node", "spreadsheet_id": "", "range": "Sheet1!A1" }
+- google_sheets: { "label": "Google Sheets Node", "spreadsheet_id": "", "range": "" }
+  * If the user names a tab, use its exact name in the range, e.g. "'Test Runs'!A1:Z". Preserve any cells the user specifies. Leave range empty if the user does not specify a tab or cells; AutoFlow uses the first visible tab.
 - file_upload: { "label": "File Upload Node", "service": "google_drive" }
 - schedule: { "label": "Schedule Node", "cron": "0 9 * * *" }
 - gmail_trigger: { "label": "Gmail Trigger Node", "query": "", "label_filter": "INBOX", "poll_interval": 1 }
@@ -143,7 +144,8 @@ AVAILABLE NODES AND EXACT DATA FIELDS:
 - discord: { "label": "Discord Node", "webhook_url": "", "message": "", "username": "AutoFlow Bot" }
 - whatsapp: { "label": "WhatsApp Node", "to": "", "message": "" }
 - webhook: { "label": "WEBHOOK Node", "method": "POST", "description": "" }
-- google_sheets: { "label": "Google Sheets Node", "spreadsheet_id": "", "range": "Sheet1!A1" }
+- google_sheets: { "label": "Google Sheets Node", "spreadsheet_id": "", "range": "" }
+  * Use the exact tab name and cells the user requests. A tab without cells can use a range like "'Test Runs'!A1:Z". For new steps with no tab or cells specified, leave range empty so AutoFlow uses the first visible tab.
 - file_upload: { "label": "File Upload Node", "service": "google_drive" }
 - schedule: { "label": "Schedule Node", "cron": "0 9 * * *" }
 - gmail_trigger: { "label": "Gmail Trigger Node", "query": "", "label_filter": "INBOX", "poll_interval": 1 }

@@ -6,6 +6,7 @@ from typing import List, Any, Optional, Dict
 # Try to import Google Sheets dependencies
 try:
     from googleapiclient.discovery import build
+    from googleapiclient.errors import HttpError
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
     from google.auth.transport.requests import Request
@@ -27,11 +28,54 @@ def _allow_server_fallback() -> bool:
     return app_env not in {"prod", "production"}
 
 
+def _quote_sheet_tab(tab: str) -> str:
+    if tab.startswith("'") and tab.endswith("'"):
+        return tab
+    escaped_tab = tab.replace("'", "''")
+    return f"'{escaped_tab}'"
+
+
+def _sheets_range(range_name: Optional[str]) -> str:
+    """Choose a range for the first tab or normalize a supplied tab and range."""
+    target = (range_name or "").strip()
+    if not target:
+        return "A1:Z"
+    if target.startswith("'") and target.endswith("'"):
+        return f"{target}!A1:Z"
+    tab, separator, cells = target.rpartition("!")
+    if separator and tab:
+        return f"{_quote_sheet_tab(tab)}!{cells or 'A1:Z'}"
+    if any(character.isspace() for character in target):
+        return f"{_quote_sheet_tab(target)}!A1:Z"
+    return target
+
+
+def _ensure_leads_tab(spreadsheets, spreadsheet_id: str) -> None:
+    def tab_exists():
+        metadata = spreadsheets.get(spreadsheetId=spreadsheet_id, fields="sheets(properties(title))").execute()
+        return any(sheet["properties"]["title"] == "Leads" for sheet in metadata.get("sheets", []))
+
+    if tab_exists():
+        return
+    try:
+        spreadsheets.batchUpdate(
+            spreadsheetId=spreadsheet_id,
+            body={"requests": [{"addSheet": {"properties": {
+                "title": "Leads", "gridProperties": {"frozenRowCount": 1},
+            }}}]},
+        ).execute()
+    except HttpError as error:
+        if error.resp.status != 400 or not tab_exists():
+            raise
+
+
 def write_to_sheet(
     spreadsheet_id: Optional[str] = None,
-    range_name: Optional[str] = "Sheet1!A1",
+    range_name: Optional[str] = None,
     values: Optional[List[List[Any]]] = None,
     token_json: Optional[str] = None,
+    *,
+    lead_log: bool = False,
 ) -> str:
     """Write data to Google Sheets with automatic discovery, creation, and row appending."""
     if not GOOGLE_AVAILABLE:
@@ -109,6 +153,11 @@ def write_to_sheet(
         if not target_id or target_id.lower() in {"auto", "autoflow", "default", "none"}:
             target_id = None
 
+        target_range = _sheets_range(range_name)
+        use_leads_tab = lead_log and (
+            not (range_name or "").strip() or target_range in {"Leads", "'Leads'!A1", "'Leads'!A1:F", "'Leads'!A1:Z"}
+        )
+
         # 1. AUTO-DISCOVERY: Check for an existing 'AutoFlow' spreadsheet via Drive
         if not target_id:
             print("🔍 No spreadsheet ID provided; searching for existing AutoFlow spreadsheet in Google Drive...")
@@ -139,7 +188,7 @@ def write_to_sheet(
                 'sheets': [
                     {
                         'properties': {
-                            'title': 'Sheet1',
+                            'title': 'Leads' if use_leads_tab else 'Sheet1',
                             'gridProperties': {
                                 'frozenRowCount': 1
                             }
@@ -154,22 +203,40 @@ def write_to_sheet(
 
         spreadsheet_url = f"https://docs.google.com/spreadsheets/d/{target_id}"
 
-        target_range = range_name or "Sheet1!A1"
-        if "!" in target_range:
-            sheet_tab = target_range.split("!")[0]
-        else:
-            sheet_tab = "Sheet1"
+        if use_leads_tab:
+            _ensure_leads_tab(service.spreadsheets(), target_id)
+            target_range = "'Leads'!A1:F"
+
+        # An A1 anchor still looks across the table when checking existing rows.
+        table_range = f"{target_range}:Z" if target_range == "A1" or target_range.endswith("!A1") else target_range
 
         # 3. Check existing data to prevent duplicate header rows & duplicate data rows
         existing_rows = []
         try:
             head_res = service.spreadsheets().values().get(
                 spreadsheetId=target_id,
-                range=f"{sheet_tab}!A:Z"
+                range=table_range
             ).execute()
             existing_rows = head_res.get('values', [])
         except Exception as head_err:
+            if lead_log:
+                raise
             print(f"Notice reading existing data: {head_err}")
+
+        if lead_log and existing_rows:
+            expected = [str(cell).strip().casefold() for cell in values[0]]
+            actual = [str(cell).strip().casefold() for cell in existing_rows[0]]
+            if expected != actual:
+                return "Error: The destination headers do not match the lead columns. Use an empty Leads tab or the headers Name, Email, Company, Interest, Score, Reasoning."
+        elif use_leads_tab:
+            # Set a fixed header row so concurrent first submissions cannot append it twice.
+            service.spreadsheets().values().update(
+                spreadsheetId=target_id,
+                range="'Leads'!A1:F1",
+                valueInputOption="RAW",
+                body={"values": [values[0]]},
+            ).execute()
+            existing_rows = [values[0]]
 
         existing_headers = [existing_rows[0]] if existing_rows else []
 
@@ -232,8 +299,8 @@ def write_to_sheet(
         print(f"📊 Appending {len(rows_to_append)} row(s) to Google Sheet: {target_id}")
         append_result = service.spreadsheets().values().append(
             spreadsheetId=target_id,
-            range=f"{sheet_tab}!A1",
-            valueInputOption='USER_ENTERED',
+            range=target_range,
+            valueInputOption='RAW' if lead_log else 'USER_ENTERED',
             insertDataOption='INSERT_ROWS',
             body={'values': rows_to_append}
         ).execute()
@@ -254,7 +321,7 @@ async def run_google_sheets_node(node_data: Dict[str, Any]) -> str:
     """Run Google Sheets node with auto-discovery and auto-creation support."""
     try:
         spreadsheet_id = node_data.get("spreadsheet_id", "")
-        range_name = node_data.get("range", "Sheet1!A1")
+        range_name = node_data.get("range")
         values = node_data.get("values", [])
         
         result = write_to_sheet(

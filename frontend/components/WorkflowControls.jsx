@@ -48,7 +48,8 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
   const savedWorkflows = useFlowStore((state) => state.savedWorkflows)
   const currentWorkflowId = useFlowStore((state) => state.currentWorkflowId)
   const workflowStatus = useFlowStore((state) => state.workflowStatus)
-  const { setLastRun, updateNodeData, saveWorkflow, updateWorkflow, loadWorkflows, loadWorkflow, deleteWorkflow, newWorkflow, setWorkflowStatus, checkWorkflowStatus, cancelWorkflowRun } =
+  const activeWorkflowKey = useFlowStore((state) => state.activeWorkflowKey)
+  const { setLastRun, applyWorkflowActivity, setActiveWorkflowKey, updateNodeData, saveWorkflow, updateWorkflow, loadWorkflows, loadWorkflow, deleteWorkflow, newWorkflow, setWorkflowStatus, checkWorkflowStatus, cancelWorkflowRun } =
     useFlowStore.getState()
 
   const [dialog, setDialog] = useState(null) // which pop-up is open, with what it needs
@@ -62,8 +63,17 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
 
   useEffect(() => { loadWorkflows() }, [loadWorkflows])
   useEffect(() => {
-    if (currentWorkflowId) checkWorkflowStatus(currentWorkflowId)
-  }, [currentWorkflowId, checkWorkflowStatus])
+    const key = activeWorkflowKey || currentWorkflowId
+    if (!key) return
+    const controller = new AbortController()
+    const refresh = () => checkWorkflowStatus(key, controller.signal)
+    refresh()
+    const timer = workflowStatus === "active" ? setInterval(refresh, 5_000) : null
+    return () => {
+      controller.abort()
+      if (timer) clearInterval(timer)
+    }
+  }, [activeWorkflowKey, currentWorkflowId, workflowStatus, checkWorkflowStatus])
 
   // Keeps "Saved 5 min ago" current
   useEffect(() => {
@@ -230,7 +240,8 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
     }
 
     setRunning(true)
-    setLastRun(null)
+    if (!nodes.some((node) => node.type === "gmail_trigger")) setLastRun(null)
+    const canvasActivityId = useFlowStore.getState().canvasActivityId
     // Whether the saved workflow had no unsaved edits, so a new webhook address can be saved quietly
     const wasSaved = Boolean(currentWorkflowId) && !dirty
     const started = performance.now()
@@ -238,10 +249,11 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
       const response = await fetch(`${API_BASE_URL}/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ nodes, edges, name, workflow_id: currentWorkflowId || null }),
+        body: JSON.stringify({ nodes, edges, name, workflow_id: currentWorkflowId || null, canvas_activity_id: canvasActivityId }),
       })
       const result = await response.json()
       if (response.status === 409) {
+        setActiveWorkflowKey(currentWorkflowId || "current_canvas")
         setWorkflowStatus("active")
         notify("This workflow is already live", "info", { detail: "Stop it first, then run it again." })
       } else if (!response.ok) {
@@ -249,9 +261,11 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
       } else {
         const triggered = nodes.some((node) => ["gmail_trigger", "schedule", "webhook"].includes(node.type))
         const nowLive = triggered || result.is_active || result.status === "active"
+        setActiveWorkflowKey(nowLive ? currentWorkflowId || "current_canvas" : null)
         setWorkflowStatus(nowLive ? "active" : "idle")
         // Each step shows what it reported, on the canvas and in its settings
-        if (result.message && typeof result.message === "object") setLastRun(result.message)
+        applyWorkflowActivity(result)
+        if (!("last_run" in result) && result.message && typeof result.message === "object") setLastRun(result.message)
         // Webhook steps get their secret address from the server
         const addresses = Object.entries(result.webhooks || {})
         for (const [stepId, key] of addresses) {

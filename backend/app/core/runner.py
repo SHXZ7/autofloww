@@ -123,6 +123,7 @@ PROCESSED_GMAIL_MESSAGE_IDS: set = set()
 # Import database operations
 from ..database.user_operations import get_user_by_id, update_user_stats
 from ..database.workflow_operations import save_execution_history
+from .lead_rows import build_lead_rows, is_lead_submission
 
 
 @dataclass
@@ -132,6 +133,7 @@ class NodeExecutionContext:
     input_data: Dict[str, Any]
     api_manager: Optional[Any]
     user_id: Optional[str] = None
+    lead_rows: Optional[List[List[Any]]] = None
 
 
 @dataclass
@@ -462,14 +464,11 @@ class EmailNodeExecutor(BaseNodeExecutor):
         # Add AI content to email body
         ai_content = ContentProcessor.extract_ai_content(context.input_data)
         if ai_content:
-            email_body += "\n\n--- AI Generated Content ---\n"
+            email_body += "\n\n## AI summary\n"
             for ai_item in ai_content:
-                email_body += f"\n**{ai_item['model']} Response:**\n"
-                email_body += f"{ai_item['content']}\n"
-                email_body += f"\n{'-' * 50}\n"
-
-            email_body += f"\n\nThis email contains AI-generated content from your AutoFlow workflow.\n"
-            email_body += f"Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+                if len(ai_content) > 1:
+                    email_body += f"\n### {ai_item['model']}\n"
+                email_body += f"\n{ai_item['content']}\n"
 
         # If no explicit body and no AI content, pull from upstream output
         if not email_body.strip():
@@ -505,7 +504,7 @@ class EmailNodeExecutor(BaseNodeExecutor):
                 with open(json_path, 'r', encoding='utf-8') as f:
                     parsed_data = json.load(f)
 
-                email_body += f"\n\n--- Parsed Document Content ---\n"
+                email_body += "\n\n## Parsed document\n\n"
                 email_body += f"Document: {parsed_data.get('metadata', {}).get('file_name', 'Unknown')}\n"
                 email_body += f"Type: {parsed_data.get('type', 'Unknown').upper()}\n"
                 email_body += f"Pages: {parsed_data.get('total_pages', 'Unknown')}\n"
@@ -1201,7 +1200,7 @@ class GoogleSheetsNodeExecutor(BaseNodeExecutor):
             node = context.node
             data = node.data or {}
             spreadsheet_id = data.get("spreadsheet_id")
-            range_name = data.get("range") or "Sheet1!A1"
+            range_name = data.get("range")
             values = data.get("values", [])
             api_manager = context.api_manager
 
@@ -1213,6 +1212,18 @@ class GoogleSheetsNodeExecutor(BaseNodeExecutor):
                     None,
                     "Missing user Google token. Add google_token_json in Settings > API Keys.",
                 )
+
+            if context.lead_rows and not values:
+                result = write_to_sheet(
+                    spreadsheet_id=spreadsheet_id,
+                    range_name=range_name,
+                    values=context.lead_rows,
+                    token_json=user_google_token_json,
+                    lead_log=True,
+                )
+                if result.startswith("Error:"):
+                    return ExecutionResult(False, None, result)
+                return ExecutionResult(True, result)
 
             # Check for parsed document data
             for pred_id, pred_result in context.input_data.items():
@@ -1410,13 +1421,37 @@ class WorkflowEngine:
                 continue
 
             # Execute node
-            context = NodeExecutionContext(node, input_data, api_manager, user_id)
+            lead_rows = None
+            if node.type == "google_sheets" and not (node.data or {}).get("values"):
+                lead_rows = self._lead_rows_for_sheet(graph, node_id, results)
+            context = NodeExecutionContext(node, input_data, api_manager, user_id, lead_rows)
             result = await self._execute_single_node(context)
 
             results[node_id] = result
             print(f"Node {node_id} result: {result}")
 
         return results
+
+    def _lead_rows_for_sheet(self, graph, node_id, results):
+        """Keep the webhook's submitted values even when a model sits before Sheets."""
+        upstream = dict(nx.single_target_shortest_path_length(graph, node_id))
+        lead_sources = []
+        models = []
+        for upstream_id, distance in upstream.items():
+            if not distance:
+                continue
+            node = graph.nodes[upstream_id]["data"]
+            payload = (node.data or {}).get("webhook_payload")
+            if node.type == "webhook" and is_lead_submission(payload):
+                lead_sources.append((upstream_id, payload))
+            elif NodeExecutorFactory._executors.get(node.type) is AINodeExecutor:
+                models.append((distance, upstream_id))
+        if len(lead_sources) != 1:
+            return None
+        webhook_id, payload = lead_sources[0]
+        scoring_nodes = sorted((distance, model_id) for distance, model_id in models if nx.has_path(graph, webhook_id, model_id))
+        analysis = results.get(scoring_nodes[0][1]) if scoring_nodes else None
+        return build_lead_rows(payload, analysis)
 
     async def _execute_single_node(self, context: NodeExecutionContext) -> str:
         """Execute a single node."""
@@ -1488,6 +1523,7 @@ class WorkflowEngine:
         # Preferred path for scheduled listeners or manual run: payload injected.
         # Consume the injected trigger_payload so it is NOT perpetually replayed on repeated runs.
         trigger_payload = node_data.pop("trigger_payload", None)
+        checked = node_data.pop("trigger_checked", False)
         if isinstance(trigger_payload, dict) and trigger_payload.get("message_id"):
             msg_id = trigger_payload.get("message_id")
             user_key = self._gmail_seen_key(context, msg_id)
@@ -1496,6 +1532,8 @@ class WorkflowEngine:
                 return SkipSignal(f"No new emails: Message ID {msg_id} was already processed.")
             PROCESSED_GMAIL_MESSAGE_IDS.add(user_key)
             return format_email_event(trigger_payload)
+        if checked:
+            return SkipSignal("Skipped: No new Gmail message to process.")
 
         # Dynamic fallback: if executed directly, fetch latest email matching query/filter
         if context.api_manager:

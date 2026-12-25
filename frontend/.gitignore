@@ -19,6 +19,7 @@
 
 # production
 /build
+/public/hero/*/frames.bin
 
 # misc
 .DS_Store

@@ -14,15 +14,14 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDownIcon, ArrowRightIcon } from "@heroicons/react/24/outline"
 
-const FRAME_COUNT = 120
+import { frameCount as FRAME_COUNT, readHeroFrames } from "../lib/heroFrames.mjs"
+
 const TRACK_VH = 700
 // Change this after re-rendering, so browsers do not keep showing cached frames
 const FRAME_VERSION = 5
 // Decoded frames are large, so only those around the current position are kept
 const DECODE_AHEAD = 8
 const DECODE_LIMIT = 28
-// Every this-many-th frame is fetched first, so any scroll position has a picture nearby
-const COARSE_STEP = 8
 // Which height of the frame stays put when it is cropped to fit the window (0 top, 1 bottom)
 const FOCUS_Y = 0.68
 
@@ -70,9 +69,7 @@ function useMediaQuery(query) {
 /**
  * Draws the frame matching the scroll position and returns the scene being shown.
  *
- * A few frames spread over the whole video are downloaded first, then those nearest the
- * visitor's position, so scrubbing works long before all of them have arrived. Frames are
- * decoded off the main thread, only near the current position.
+ * Stream compressed frames in one request, decoding only near the current view.
  */
 function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
   const [scene, setScene] = useState("start")
@@ -95,45 +92,38 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
     let focus = 0
     let direction = 1
     const requested = new Set()
-    const coarse = []
-    for (let i = 0; i < FRAME_COUNT; i += COARSE_STEP) coarse.push(i)
-    coarse.push(FRAME_COUNT - 1)
-
-    /** The next frame to download, or -1 when all are on their way. */
-    const nextToDownload = () => {
-      while (coarse.length) {
-        const index = coarse.shift()
-        if (!requested.has(index)) return index
-      }
-      let best = -1
-      let bestCost = Infinity
-      for (let i = 0; i < FRAME_COUNT; i++) {
-        if (requested.has(i)) continue
-        const ahead = (i - focus) * direction
-        // Frames behind count as further away than frames ahead
-        const cost = ahead >= 0 ? ahead : -ahead * 3
-        if (cost < bestCost) {
-          best = i
-          bestCost = cost
-        }
-      }
-      return best
+    const wake = () => {
+      if (!cancelled && !animation) animation = requestAnimationFrame(tick)
+    }
+    const storeFrame = (index, blob) => {
+      files[index] = blob
+      wake()
     }
 
-    const download = async () => {
+    // Older deployments and interrupted streams can still use individual WebPs.
+    const fallback = async () => {
       while (!cancelled) {
-        const index = nextToDownload()
-        if (index < 0) return
-        requested.add(index)
+        let best = -1
+        let bestCost = Infinity
+        for (let i = 0; i < FRAME_COUNT; i++) {
+          if (files[i] || requested.has(i)) continue
+          const ahead = (i - focus) * direction
+          const cost = ahead >= 0 ? ahead : -ahead * 3
+          if (cost < bestCost) {
+            best = i
+            bestCost = cost
+          }
+        }
+        if (best < 0) return
+        requested.add(best)
         try {
-          const response = await fetch(frameUrl(set, index), { signal: abort.signal })
-          if (response.ok) files[index] = await response.blob()
+          const response = await fetch(frameUrl(set, best), { signal: abort.signal })
+          if (response.ok) storeFrame(best, await response.blob())
         } catch {
-          // A missing frame is covered by its neighbours
+          // A missing frame is covered by its neighbours.
         }
       }
     }
-    for (let i = 0; i < 6; i++) download()
 
     /** The closest index to `wanted` for which `has` is true, or -1. */
     const nearest = (wanted, has) => {
@@ -144,7 +134,7 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
       return -1
     }
 
-    const decode = (index, wanted) => {
+    const decode = (index) => {
       if (!files[index] || decoded.has(index) || decoding.has(index) || decoding.size >= 4) return
       decoding.add(index)
       createImageBitmap(files[index])
@@ -155,42 +145,46 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
           while (decoded.size > DECODE_LIMIT) {
             let furthest = index
             for (const key of decoded.keys()) {
-              if (Math.abs(key - wanted) > Math.abs(furthest - wanted)) furthest = key
+              if (Math.abs(key - focus) > Math.abs(furthest - focus)) furthest = key
             }
             decoded.get(furthest).close()
             decoded.delete(furthest)
           }
         })
-        .catch(() => {})
-        .finally(() => decoding.delete(index))
+        .catch(() => { files[index] = null })
+        .finally(() => {
+          decoding.delete(index)
+          wake()
+        })
     }
 
     let previous = performance.now()
     const tick = (now) => {
-      animation = requestAnimationFrame(tick)
+      animation = 0
       // The same easing speed whatever the device's frame rate
-      const easing = 1 - Math.pow(0.86, Math.max(0, now - previous) / 16.7)
+      const easing = 1 - Math.pow(0.86, Math.min(50, Math.max(0, now - previous)) / 16.7)
       previous = now
       const box = track.getBoundingClientRect()
       const distance = box.height - window.innerHeight
       const target = Math.min(1, Math.max(0, distance > 0 ? -box.top / distance : 0))
       // Glide towards the scroll position so wheel steps do not look like jumps
-      const heading = Math.sign(target - (current ?? target)) || 1
+      const heading = Math.sign(target - (current ?? target)) || direction
       current = current === null || Math.abs(target - current) < 0.0004 ? target : current + (target - current) * easing
 
       // Nothing to draw once the video has been scrolled well past
       if (box.bottom < -window.innerHeight) return
 
+      if (current !== target) wake()
       const wanted = Math.round(current * (FRAME_COUNT - 1))
       focus = wanted
       direction = heading
       const available = nearest(wanted, (i) => Boolean(files[i]))
       if (available >= 0) {
-        decode(available, wanted)
+        decode(available)
         // Prepare the frames in the direction of travel first
         for (let step = 1; step <= DECODE_AHEAD; step++) {
-          decode(wanted + step * heading, wanted)
-          if (step <= 2) decode(wanted - step * heading, wanted)
+          decode(wanted + step * heading)
+          if (step <= 2) decode(wanted - step * heading)
         }
       }
 
@@ -221,9 +215,25 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
       if (barRef.current) barRef.current.style.transform = `scaleX(${current})`
       setScene(sceneAt(current))
     }
-    animation = requestAnimationFrame(tick)
+    window.addEventListener("scroll", wake, { passive: true })
+    window.addEventListener("resize", wake)
+    const observer = new ResizeObserver(wake)
+    observer.observe(canvas)
+    wake()
+    // Wait for the media query snapshot on hydration before choosing the file.
+    const start = requestAnimationFrame(() => {
+      fetch(`/hero/${set}/frames.bin?v=${FRAME_VERSION}`, { signal: abort.signal })
+        .then(response => readHeroFrames(response, storeFrame))
+        .catch(() => {
+          if (!cancelled) for (let i = 0; i < 6; i++) fallback()
+        })
+    })
 
     return () => {
+      window.removeEventListener("scroll", wake)
+      window.removeEventListener("resize", wake)
+      observer.disconnect()
+      cancelAnimationFrame(start)
       cancelled = true
       abort.abort()
       cancelAnimationFrame(animation)

@@ -11,7 +11,8 @@ export const Cover = ({ children, className }) => {
   const [beamPositions, setBeamPositions] = useState([])
 
   useEffect(() => {
-    if (ref.current) {
+    const observer = new ResizeObserver(() => {
+      if (!ref.current) return
       setContainerWidth(ref.current.clientWidth ?? 0)
       const height = ref.current.clientHeight ?? 0
       const numberOfBeams = Math.floor(height / 10)
@@ -20,8 +21,10 @@ export const Cover = ({ children, className }) => {
         (_, i) => (i + 1) * (height / (numberOfBeams + 1))
       )
       setBeamPositions(positions)
-    }
-  }, [ref.current])
+    })
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [])
 
   return (
     <div
@@ -71,8 +74,8 @@ export const Cover = ({ children, className }) => {
         <Beam
           key={index}
           hovered={hovered}
-          duration={Math.random() * 2 + 1}
-          delay={Math.random() * 2 + 1}
+          duration={1 + ((index * 7) % 11) / 5}
+          delay={1 + ((index * 3) % 11) / 5}
           width={containerWidth}
           style={{ top: `${position}px` }}
         />
@@ -132,8 +135,8 @@ export const Beam = ({ className, delay, duration, hovered, width = 600, ...svgP
             duration: hovered ? 0.5 : duration ?? 2,
             ease: "linear",
             repeat: Infinity,
-            delay: hovered ? Math.random() * 0.8 + 0.2 : 0,
-            repeatDelay: hovered ? Math.random() * 1 + 1 : delay ?? 1,
+            delay: hovered ? (delay ?? 1) * 0.3 : 0,
+            repeatDelay: hovered ? 1 + (duration ?? 2) / 3 : delay ?? 1,
           }}
         >
           <stop stopColor="#3b82f6" stopOpacity="0" />

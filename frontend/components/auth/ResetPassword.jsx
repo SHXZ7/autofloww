@@ -21,33 +21,31 @@ export default function ResetPassword() {
   const [success, setSuccess] = useState(false)
   const [tokenValid, setTokenValid] = useState(null)
 
-  // Validate token on component mount
   useEffect(() => {
-    if (!token) {
-      setError("Invalid or missing reset token")
-      setTokenValid(false)
-      return
-    }
-
-    validateToken()
-  }, [token])
-
-  const validateToken = async () => {
-    try {
-        const response = await fetch(`${API_BASE_URL}/auth/validate-reset-token/${token}`)
-        const data = await response.json()
-      
-      if (response.ok) {
-        setTokenValid(true)
-      } else {
+    const controller = new AbortController()
+    async function validateToken() {
+      if (!token) {
+        setError("Invalid or missing reset token")
         setTokenValid(false)
-        setError(data.detail || "Invalid or expired reset token")
+        return
       }
-    } catch {
-      setTokenValid(false)
-      setError("Failed to validate reset token")
+      try {
+        const response = await fetch(`${API_BASE_URL}/auth/validate-reset-token/${encodeURIComponent(token)}`, {
+          signal: controller.signal,
+        })
+        const data = await response.json()
+        if (controller.signal.aborted) return
+        setTokenValid(response.ok)
+        setError(response.ok ? "" : data.detail || "Invalid or expired reset token")
+      } catch {
+        if (controller.signal.aborted) return
+        setTokenValid(false)
+        setError("Failed to validate reset token")
+      }
     }
-  }
+    validateToken()
+    return () => controller.abort()
+  }, [token, API_BASE_URL])
 
   const handleSubmit = async (e) => {
     e.preventDefault()

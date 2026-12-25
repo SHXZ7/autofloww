@@ -145,6 +145,7 @@ export default function InteractiveWorkflowPlayground() {
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [draggedNodeId, setDraggedNodeId] = useState(null)
   const [mouseOffset, setMouseOffset] = useState({ x: 0, y: 0 })
+  const nextNodeId = useRef(0)
   const canvasRef = useRef(null)
 
   // Scroll-linked entrance. It has finished before the canvas is in reach, because dragging
@@ -221,7 +222,7 @@ export default function InteractiveWorkflowPlayground() {
   // Add Node from Template
   const handleAddNode = (template) => {
     const newNode = {
-      id: `node_${Date.now()}`,
+      id: `custom_node_${nextNodeId.current++}`,
       ...template,
       x: 100 + (nodes.length % 3) * 180,
       y: 120 + Math.floor(nodes.length / 3) * 60,
@@ -602,7 +603,7 @@ export default function InteractiveWorkflowPlayground() {
                 >
                   {executionLogs.length === 0 ? (
                     <div className="text-[#736357] py-1">
-                      Ready to execute. Click <strong>"Run Simulation"</strong> above to inspect live pipeline events.
+                      Ready to execute. Click <strong>&quot;Run Simulation&quot;</strong> above to inspect live pipeline events.
                     </div>
                   ) : (
                     executionLogs.map((log, i) => (

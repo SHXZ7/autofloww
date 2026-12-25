@@ -1,3 +1,4 @@
+import Image from "next/image";
 import React from "react";
 
 export function formatToolName(name: string): string {
@@ -19,7 +20,10 @@ export function getToolCategoryIcon(
 
   if (iconUrl) {
     return (
-      <img
+      <Image
+        unoptimized
+        width={w}
+        height={h}
         src={iconUrl}
         alt={category}
         style={{ width: w, height: h }}

@@ -1,5 +1,5 @@
 "use client"
-import { useState, useRef, useEffect } from "react"
+import { useState, useRef, useEffect, useMemo } from "react"
 import {
   SparklesIcon,
   ArrowUpIcon,
@@ -167,7 +167,7 @@ export default function AIChatBar({
   const dropdownRef = useRef(null)
 
   const activeExample = EXAMPLE_PROMPTS[activeExampleIndex]
-  const requiredConfigs = detectRequiredConfigs(pendingWorkflow)
+  const requiredConfigs = useMemo(() => detectRequiredConfigs(pendingWorkflow), [pendingWorkflow])
   const needsConfiguration = requiredConfigs.length > 0
 
   // When a new pending workflow arrives, initialize or preserve existing service form values
@@ -186,7 +186,7 @@ export default function AIChatBar({
         return nextValues
       })
     }
-  }, [pendingWorkflow])
+  }, [pendingWorkflow, requiredConfigs])
 
   // Close dropdowns when clicking outside
   useEffect(() => {

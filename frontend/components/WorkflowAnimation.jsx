@@ -3,10 +3,8 @@ import { useState, useEffect } from "react"
 
 export default function WorkflowAnimation() {
   const [activeStep, setActiveStep] = useState(0)
-  const [isClient, setIsClient] = useState(false)
 
   useEffect(() => {
-    setIsClient(true)
     const interval = setInterval(() => {
       setActiveStep((prev) => (prev + 1) % 4)
     }, 2000)
@@ -129,7 +127,7 @@ export default function WorkflowAnimation() {
       </div>
 
       {/* Fixed Floating Particles - only render on client */}
-      {isClient && fixedParticles.map((particle, i) => (
+      {fixedParticles.map((particle, i) => (
         <div
           key={i}
           className="absolute w-2 h-2 bg-[#00D4FF] rounded-full opacity-60 floating-particle"

@@ -1,10 +1,16 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useSyncExternalStore } from "react"
 import { gsap } from "gsap"
 import { ScrollTrigger } from "gsap/ScrollTrigger"
 
 gsap.registerPlugin(ScrollTrigger)
+
+function subscribeToTheme(onChange) {
+  const observer = new MutationObserver(onChange)
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] })
+  return () => observer.disconnect()
+}
 
 /**
  * VideoRevealSection
@@ -20,19 +26,12 @@ export default function VideoRevealSection({
 }) {
   const outerRef = useRef(null)
   const videoBoxRef = useRef(null)
-  const [isLight, setIsLight] = useState(true)
-
-  useEffect(() => {
-    if (propIsLight !== undefined) {
-      setIsLight(propIsLight)
-      return
-    }
-    const update = () => setIsLight(document.documentElement.classList.contains('light'))
-    update()
-    const observer = new MutationObserver(update)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-    return () => observer.disconnect()
-  }, [propIsLight])
+  const documentIsLight = useSyncExternalStore(
+    subscribeToTheme,
+    () => document.documentElement.classList.contains("light"),
+    () => true
+  )
+  const isLight = propIsLight ?? documentIsLight
 
   useEffect(() => {
     const outer = outerRef.current

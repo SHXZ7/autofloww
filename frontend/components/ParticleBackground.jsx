@@ -1,17 +1,51 @@
 "use client"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef } from "react"
+
+function createParticles(canvas, ctx, particleCount) {
+  class Particle {
+    constructor(index) {
+      // Use index-based positioning for consistency
+      const angle = (index / particleCount) * Math.PI * 2
+      const radius = (index % 5) * 50 + 100
+
+      this.x = (canvas.width / 2) + Math.cos(angle) * radius
+      this.y = (canvas.height / 2) + Math.sin(angle) * radius
+      this.vx = (Math.cos(angle + Math.PI/2) * 0.2) * (index % 2 === 0 ? 1 : -1)
+      this.vy = (Math.sin(angle + Math.PI/2) * 0.2) * (index % 2 === 0 ? 1 : -1)
+      this.radius = (index % 3) + 1
+      this.opacity = 0.3 + (index % 3) * 0.1
+      this.color = index % 2 === 0 ? '#00D4FF' : '#FF6B35'
+    }
+
+    update() {
+      this.x += this.vx
+      this.y += this.vy
+
+      // Wrap around edges
+      if (this.x < 0) this.x = canvas.width
+      if (this.x > canvas.width) this.x = 0
+      if (this.y < 0) this.y = canvas.height
+      if (this.y > canvas.height) this.y = 0
+    }
+
+    draw() {
+      ctx.save()
+      ctx.globalAlpha = this.opacity
+      ctx.fillStyle = this.color
+      ctx.beginPath()
+      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+    }
+  }
+
+  return Array.from({ length: particleCount }, (_, i) => new Particle(i))
+}
 
 export default function ParticleBackground() {
   const canvasRef = useRef(null)
-  const [isClient, setIsClient] = useState(false)
 
   useEffect(() => {
-    setIsClient(true)
-  }, [])
-
-  useEffect(() => {
-    if (!isClient) return
-    
     const canvas = canvasRef.current
     if (!canvas) return
 
@@ -27,50 +61,7 @@ export default function ParticleBackground() {
     window.addEventListener('resize', resizeCanvas)
 
     // Particle system with fixed seed for consistency
-    const particles = []
-    const particleCount = 50
-
-    class Particle {
-      constructor(index) {
-        // Use index-based positioning for consistency
-        const angle = (index / particleCount) * Math.PI * 2
-        const radius = (index % 5) * 50 + 100
-        
-        this.x = (canvas.width / 2) + Math.cos(angle) * radius
-        this.y = (canvas.height / 2) + Math.sin(angle) * radius
-        this.vx = (Math.cos(angle + Math.PI/2) * 0.2) * (index % 2 === 0 ? 1 : -1)
-        this.vy = (Math.sin(angle + Math.PI/2) * 0.2) * (index % 2 === 0 ? 1 : -1)
-        this.radius = (index % 3) + 1
-        this.opacity = 0.3 + (index % 3) * 0.1
-        this.color = index % 2 === 0 ? '#00D4FF' : '#FF6B35'
-      }
-
-      update() {
-        this.x += this.vx
-        this.y += this.vy
-
-        // Wrap around edges
-        if (this.x < 0) this.x = canvas.width
-        if (this.x > canvas.width) this.x = 0
-        if (this.y < 0) this.y = canvas.height
-        if (this.y > canvas.height) this.y = 0
-      }
-
-      draw() {
-        ctx.save()
-        ctx.globalAlpha = this.opacity
-        ctx.fillStyle = this.color
-        ctx.beginPath()
-        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2)
-        ctx.fill()
-        ctx.restore()
-      }
-    }
-
-    // Initialize particles with consistent positioning
-    for (let i = 0; i < particleCount; i++) {
-      particles.push(new Particle(i))
-    }
+    const particles = createParticles(canvas, ctx, 50)
 
     // Animation loop
     const animate = () => {
@@ -112,12 +103,7 @@ export default function ParticleBackground() {
       window.removeEventListener('resize', resizeCanvas)
       cancelAnimationFrame(animationId)
     }
-  }, [isClient])
-
-  // Don't render anything during SSR
-  if (!isClient) {
-    return null
-  }
+  }, [])
 
   return (
     <canvas

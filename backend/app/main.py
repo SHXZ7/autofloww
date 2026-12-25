@@ -80,7 +80,8 @@ async def startup_event():
         print("✅ AutoFlow API started successfully")
 
         # Add test data in memory mode
-        if db.in_memory_mode:
+        if (db.in_memory_mode and os.getenv("FORCE_IN_MEMORY_DB", "").lower() == "true"
+                and os.getenv("APP_ENV", "").lower() in {"dev", "development", "local", "test"}):
             await create_test_data()
 
     except Exception as e:
@@ -89,7 +90,6 @@ async def startup_event():
 
 async def create_test_data():
     """Create some test data when running in memory mode"""
-    from .auth import hash_password
 
     # Create test user
     test_user = {
@@ -133,7 +133,6 @@ async def create_test_data():
     await db.database.workflows.insert_one(test_workflow)
 
     print("🧪 Created test data for in-memory mode")
-    print("📝 Test user: test@autoflow.com / password123")
 
 app.add_middleware(
     CORSMiddleware,

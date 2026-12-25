@@ -14,12 +14,6 @@ export default function ProfileBar() {
   const workspaceSelectorRef = useRef(null)
   const { user, logout, loading } = useAuthStore()
   const { savedWorkflows, loadWorkflows, newWorkflow } = useFlowStore()
-  const [stats, setStats] = useState({
-    workflows: 0,
-    executions: 0,
-    scheduled: 0
-  })
-  
   // Available workspaces (in a real app, these would come from an API)
   const [workspaces, setWorkspaces] = useState([
     { id: "1", name: "My Workspace", active: true },
@@ -36,16 +30,11 @@ export default function ProfileBar() {
     }
   }, [user, loadWorkflows])
 
-  // Update stats when savedWorkflows changes
-  useEffect(() => {
-    setStats(prev => ({
-      ...prev,
-      workflows: savedWorkflows?.length || 0,
-      // In a real app, you'd fetch these from an API
-      executions: user?.profile?.execution_count || 0,
-      scheduled: savedWorkflows?.filter(w => w.nodes?.some(n => n.type === 'schedule')).length || 0
-    }))
-  }, [savedWorkflows, user])
+  const stats = {
+    workflows: savedWorkflows?.length || 0,
+    executions: user?.profile?.execution_count || 0,
+    scheduled: savedWorkflows?.filter(w => w.nodes?.some(n => n.type === 'schedule')).length || 0
+  }
 
   // Close dropdown when clicking outside
   useEffect(() => {

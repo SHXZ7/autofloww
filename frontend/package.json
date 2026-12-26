@@ -4,10 +4,10 @@
   "private": true,
   "scripts": {
     "predev": "node scripts/pack-hero.mjs",
-    "dev": "node initiate && next dev",
+    "dev": "next dev",
     "prebuild": "node scripts/pack-hero.mjs",
-    "build": "node initiate && next build",
-    "start": "node initiate && next start",
+    "build": "next build",
+    "start": "next start",
     "lint": "eslint ."
   },
   "dependencies": {

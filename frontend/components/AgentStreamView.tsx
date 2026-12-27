@@ -8,6 +8,7 @@
 import React, { useMemo } from "react";
 import { Bot, ArrowUpRight, Workflow, CircleCheck, ClipboardList } from "lucide-react";
 import { XMarkIcon, ArrowPathIcon, Squares2X2Icon } from "@heroicons/react/24/outline";
+import Modal from "./shell/Modal";
 import { useFlowStore } from "../stores/flowStore";
 import { nodeType, stepSummary } from "../lib/nodeTypes";
 import { orderedSteps, stepName } from "../lib/draft";
@@ -102,12 +103,12 @@ export function AgentStreamView({
   const formStep = !isDraft ? nodes.find((step: any) => step.type === "webhook" && step.id === formEditorId) : null;
 
   // Leave room for the chat bar docked over the bottom of this view
-  const bottomRoom = isDraft ? (isMobile ? 420 : 340) : steps.length ? 0 : isMobile ? 300 : 220;
+  const bottomRoom = isMobile || (!isDraft && steps.length) ? 0 : isDraft ? 340 : 220;
 
   if (!steps.length && !isGenerating) {
     return (
-      <div className="h-full overflow-y-auto px-5 pt-20" style={bottomRoom ? { ...BACKDROP, paddingBottom: bottomRoom } : undefined}>
-        <section className="mx-auto max-w-lg text-center sm:mt-[6vh]">
+      <div className={`h-full overflow-y-auto px-5 ${isMobile ? "py-3" : "pt-20"}`} style={bottomRoom ? { ...BACKDROP, paddingBottom: bottomRoom } : undefined}>
+        <section className={`mx-auto max-w-lg text-center ${isMobile ? "" : "sm:mt-[6vh]"}`}>
           <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-2xl bg-[#30241e] text-[#ff926d]"><Bot size={26} /></div>
           <h2 className="text-2xl font-bold tracking-tight text-[#241812] sm:text-3xl">What should I automate?</h2>
           <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[#726359]">I’ll set up the steps and ask for any missing details. You decide when to run.</p>
@@ -150,7 +151,7 @@ export function AgentStreamView({
 
   return (
     <div
-      className={`relative w-full h-full overflow-y-auto px-3 sm:px-4 ${isMobile ? "pt-14" : "pt-3"}`}
+      className="relative h-full w-full overflow-y-auto px-3 py-2 sm:px-4 min-[901px]:pb-0 min-[901px]:pt-3"
       style={bottomRoom ? { ...BACKDROP, paddingBottom: bottomRoom } : undefined}
     >
       <section
@@ -158,11 +159,11 @@ export function AgentStreamView({
         aria-busy={isGenerating}
       >
         {/* Header */}
-        <header className="flex items-center gap-2 rounded-t-[17px] bg-gradient-to-r from-[#281D19] to-[#463027] px-3 py-2.5 sm:gap-3 sm:px-4">
+        <header className="flex flex-wrap items-center gap-2 rounded-t-[17px] bg-gradient-to-r from-[#281D19] to-[#463027] px-3 py-2.5 sm:gap-3 sm:px-4 min-[901px]:flex-nowrap">
           <span className="hidden size-8 shrink-0 items-center justify-center rounded-[10px] bg-[#F46B46] text-white sm:flex">
             <Workflow size={18} />
           </span>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-36 min-[901px]:basis-auto">
             <div className="flex items-center gap-2">
               <h2 className="text-[15px] font-semibold tracking-tight text-white leading-snug">{title}</h2>
               {!!steps.length && !isDraft && (
@@ -202,20 +203,20 @@ export function AgentStreamView({
             </span>
           )}
           {!isDraft && !isGenerating && steps.length > 0 && (
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex w-full flex-wrap items-center gap-1.5 min-[901px]:w-auto min-[901px]:shrink-0">
               {steps.some((step: any) => step.type === "webhook") && (
                 <button type="button" aria-label="Edit customer form" title="Edit customer form"
                   onClick={() => setFormEditorId(steps.find((step: any) => step.type === "webhook")?.id || null)}
-                  className="inline-flex shrink-0 items-center gap-1.5 h-8 px-2.5 rounded-lg border border-white/20 bg-white/10 text-xs font-medium text-white hover:bg-white/20 transition cursor-pointer">
+                  className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-2.5 text-xs font-medium text-white transition hover:bg-white/20 min-[901px]:h-8">
                   <ClipboardList className="w-4 h-4 text-[#FFAD90]" />
-                  <span className="hidden sm:inline">Edit form</span>
+                  <span>Edit form</span>
                 </button>
               )}
               {onSwitchToCanvas && <button type="button" aria-label="Edit in Controller" title="Edit in Controller"
                 onClick={onSwitchToCanvas}
-                className="inline-flex shrink-0 items-center gap-1.5 h-8 px-2.5 rounded-lg border border-white/20 bg-white/10 text-xs font-medium text-white hover:bg-white/20 transition cursor-pointer">
+                className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-2.5 text-xs font-medium text-white transition hover:bg-white/20 min-[901px]:h-8">
                 <Squares2X2Icon className="w-4 h-4 text-[#FFAD90]" />
-                <span className="hidden sm:inline">Edit in Controller</span>
+                <span>Edit in Controller</span>
               </button>}
             </div>
           )}
@@ -319,21 +320,13 @@ export function AgentStreamView({
 
       </section>
       {formStep && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#24181266] p-3 sm:items-center sm:p-6" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setFormEditorId(null) }}>
-          <section role="dialog" aria-label="Edit customer form" aria-modal="true" className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#E5DCD0] bg-[#FFFDF9] p-4 shadow-2xl sm:p-6">
-            <header className="mb-4 flex items-start gap-3">
-              <div className="flex-1">
-                <h2 className="text-lg font-semibold text-[#241812]">Edit customer form</h2>
-                <p className="mt-1 text-sm leading-5 text-[#75665B]">Configure the fields people see when they open this workflow’s form.</p>
-              </div>
-              <button type="button" aria-label="Close form editor" onClick={() => setFormEditorId(null)} className="rounded-lg p-2 text-[#75665B] hover:bg-[#F1EBE3]"><XMarkIcon className="h-5 w-5" /></button>
-            </header>
-            <StepForm step={formStep} set={(changes: any) => useFlowStore.getState().updateNodeData(formStep.id, changes)} />
-            <div className="mt-5 flex justify-end border-t border-[#EFE7DC] pt-4">
-              <button type="button" onClick={() => setFormEditorId(null)} className="rounded-lg bg-[#30241E] px-4 py-2 text-sm font-semibold text-white">Done</button>
-            </div>
-          </section>
-        </div>
+        <Modal title="Edit customer form"
+          description="Configure the fields people see when they open this workflow’s form."
+          onClose={() => setFormEditorId(null)} focusInput={false} width="max-w-xl"
+          footer={<button type="button" onClick={() => setFormEditorId(null)} className="min-h-11 rounded-lg bg-[#30241E] px-4 py-2 text-sm font-semibold text-white min-[901px]:min-h-0">Done</button>}
+        >
+          <StepForm step={formStep} set={(changes: any) => useFlowStore.getState().updateNodeData(formStep.id, changes)} />
+        </Modal>
       )}
     </div>
   );

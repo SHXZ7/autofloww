@@ -107,7 +107,13 @@ function Settings() {
 
       {/* Stays at the top while the section scrolls under it */}
       <nav aria-label="Settings sections" className="sticky top-0 z-20 mt-4 border-b border-[#E5DCD0] bg-[#F6F1EA]/95 backdrop-blur">
-        <ul className="no-scrollbar mx-auto flex w-full max-w-[1160px] gap-1 overflow-x-auto px-2 sm:gap-2 sm:px-4 min-[901px]:px-8">
+        <div className="px-3.5 pb-2 sm:hidden">
+          <select aria-label="Settings section" value={tab} onChange={(event) => openTab(event.target.value)}
+            className="auth-field min-h-11 w-full rounded-xl border border-[#E5DCD0] bg-white px-3 text-base font-semibold text-[#241812]">
+            {TABS.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </div>
+        <ul className="no-scrollbar mx-auto hidden w-full max-w-[1160px] gap-2 overflow-x-auto sm:flex sm:px-4 min-[901px]:px-8">
           {TABS.map(({ id, label, icon: Icon }) => {
             const active = id === tab
             return (
@@ -137,7 +143,7 @@ function Settings() {
       </nav>
 
       {/* Sections stay mounted so that unsaved edits survive a change of tab */}
-      <div className="mx-auto w-full max-w-[1160px] px-3.5 pb-28 pt-6 sm:px-6 min-[901px]:px-10 min-[901px]:pb-16 min-[901px]:pt-8">
+      <div className="mx-auto w-full max-w-[1160px] px-3.5 pb-6 pt-6 sm:px-6 min-[901px]:px-10 min-[901px]:pb-16 min-[901px]:pt-8">
         {TABS.map(({ id, Section }) => (
           <div key={id} hidden={id !== tab} className={id === tab ? 'settings-enter' : undefined}>
             <Section notify={notify} keys={keys} />

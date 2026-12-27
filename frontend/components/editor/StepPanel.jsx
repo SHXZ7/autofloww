@@ -68,12 +68,11 @@ export default function StepPanel({ isMobile }) {
       aria-label={`${step.data?.label || kindLabel} settings`}
       className={
         isMobile
-          // Sits above the phone's bottom navigation bar
-          ? "settings-sheet absolute inset-x-2 bottom-[88px] z-[45] flex max-h-[calc(100%-150px)] flex-col overflow-hidden rounded-2xl border border-[#E5DCD0] bg-white shadow-[0_-20px_50px_-24px_rgba(36,24,18,0.5)]"
+          ? "settings-sheet absolute inset-2 z-[45] flex flex-col overflow-hidden rounded-2xl border border-[#E5DCD0] bg-white shadow-[0_-20px_50px_-24px_rgba(36,24,18,0.5)]"
           : "settings-side flex w-[380px] shrink-0 flex-col border-l border-[#E5DCD0] bg-white"
       }
     >
-      <header className="flex items-start gap-3 border-b border-[#EFE8DF] p-4">
+      <header className="flex shrink-0 items-start gap-3 border-b border-[#EFE8DF] p-3 min-[901px]:p-4">
         <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm" style={{ backgroundColor: colour }}>
           <Icon className="h-5 w-5" />
         </span>
@@ -88,7 +87,7 @@ export default function StepPanel({ isMobile }) {
             className="auth-field -ml-1.5 w-full rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-base font-bold text-[#241812] outline-none hover:border-[#E5DCD0] focus:border-[#EB5E3D] focus:bg-white focus:ring-4 focus:ring-[#EB5E3D]/15"
           />
         </div>
-        <button type="button" onClick={() => setEditingStep(null)} aria-label="Close step settings" className="cursor-pointer rounded-lg p-1.5 text-[#8A7C72] hover:bg-[#F6F1EA] hover:text-[#241812]">
+        <button type="button" onClick={() => setEditingStep(null)} aria-label="Close step settings" className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-lg text-[#8A7C72] hover:bg-[#F6F1EA] hover:text-[#241812] min-[901px]:size-8">
           <XMarkIcon className="h-5 w-5" />
         </button>
       </header>
@@ -108,13 +107,13 @@ export default function StepPanel({ isMobile }) {
         {result && <LastRun key={`${step.id}-${output}`} result={result} />}
       </div>
 
-      <footer className="flex items-center justify-between gap-2 border-t border-[#EFE8DF] bg-[#FCFAF7] px-4 py-3">
+      <footer className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-[#EFE8DF] bg-[#FCFAF7] px-2 py-1 min-[901px]:gap-2 min-[901px]:px-4 min-[901px]:py-3">
         <div className="flex gap-1">
-          <button type="button" onClick={duplicate} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-semibold text-[#5F5047] hover:bg-white hover:text-[#241812]">
+          <button type="button" onClick={duplicate} className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-semibold text-[#5F5047] hover:bg-white hover:text-[#241812] min-[901px]:min-h-0">
             <DocumentDuplicateIcon aria-hidden="true" className="h-4 w-4" />
             Duplicate
           </button>
-          <button type="button" onClick={remove} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-semibold text-[#B33A18] hover:bg-[#FDF1EF]">
+          <button type="button" onClick={remove} className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-semibold text-[#B33A18] hover:bg-[#FDF1EF] min-[901px]:min-h-0">
             <TrashIcon aria-hidden="true" className="h-4 w-4" />
             Delete
           </button>
@@ -122,7 +121,7 @@ export default function StepPanel({ isMobile }) {
         <button
           type="button"
           onClick={() => setEditingStep(null)}
-          className="cursor-pointer rounded-lg border border-[#241812] bg-[#241812] px-4 py-1.5 text-[13px] font-semibold text-white hover:bg-[#3A2A21]"
+          className="min-h-11 cursor-pointer rounded-lg border border-[#241812] bg-[#241812] px-4 py-1.5 text-[13px] font-semibold text-white hover:bg-[#3A2A21] min-[901px]:min-h-0"
         >
           Done
         </button>

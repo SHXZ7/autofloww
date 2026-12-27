@@ -52,8 +52,8 @@ export default function ForgotPassword({ onBack }) {
     return (
       <div>
         <FormHeader title="Check your email" />
-        <p className="-mt-4 text-sm leading-relaxed text-[#736357]">
-          We&rsquo;ve sent a password reset link to <span className="font-semibold text-[#241812]">{email}</span>.
+        <p className="-mt-2 text-sm leading-relaxed text-[#736357] sm:-mt-4">
+          We&rsquo;ve sent a password reset link to <span className="font-semibold text-[#241812] [overflow-wrap:anywhere]">{email}</span>.
           The link is valid for 1 hour. If you can&rsquo;t find it, check your spam folder.
         </p>
         <button type="button" onClick={onBack} className={`mt-6 ${primaryButton}`}>
@@ -65,7 +65,7 @@ export default function ForgotPassword({ onBack }) {
             setSuccess(false)
             setEmail("")
           }}
-          className={`mt-4 text-sm ${textLink}`}
+          className={`mt-2 text-sm sm:mt-4 ${textLink}`}
         >
           Send another reset email
         </button>
@@ -92,7 +92,7 @@ export default function ForgotPassword({ onBack }) {
         <SubmitButton loading={loading} loadingText="Sending link…">Send reset link</SubmitButton>
       </form>
 
-      <button type="button" onClick={onBack} className={`mt-6 text-sm ${textLink}`}>
+      <button type="button" onClick={onBack} className={`mt-2 text-sm sm:mt-6 ${textLink}`}>
         Back to log in
       </button>
     </div>

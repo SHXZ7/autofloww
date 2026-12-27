@@ -63,10 +63,10 @@ export default function AppShell({ children }) {
 
   return (
     <NotifyContext.Provider value={notify}>
-      <div className="app-shell fixed inset-0 flex overflow-hidden bg-[#F6F1EA] text-[#241812]">
+      <div className="app-shell fixed inset-0 flex flex-col overflow-hidden bg-[#F6F1EA] text-[#241812] min-[901px]:flex-row">
         <TopNav mobile={isMobile} />
 
-        <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none">
+        <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none">
           {children}
         </main>
 
@@ -104,7 +104,7 @@ export const PAGE_WIDTH = "mx-auto w-full max-w-[1160px] px-3.5 sm:px-6 min-[901
 
 export function PageBody({ children }) {
   return (
-    <div className={`${PAGE_WIDTH} settings-enter pb-28 pt-5 min-[901px]:pb-16 min-[901px]:pt-8`}>
+    <div className={`${PAGE_WIDTH} settings-enter pb-6 pt-5 min-[901px]:pb-16 min-[901px]:pt-8`}>
       {children}
     </div>
   )

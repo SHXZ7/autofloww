@@ -14,7 +14,7 @@ export function Segmented({ label, options, value, onChange }) {
           type="button"
           onClick={() => onChange(option)}
           aria-pressed={value === option}
-          className={`shrink-0 grow cursor-pointer whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+          className={`min-h-11 shrink-0 grow cursor-pointer whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors min-[901px]:min-h-0 ${
             value === option ? "bg-[#241812] text-white" : "text-[#736357] hover:bg-[#F6F1EA] hover:text-[#241812]"
           }`}
         >
@@ -35,7 +35,7 @@ export function SearchBox({ label, value, onChange }) {
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={label}
-        className="auth-field w-full rounded-xl border border-[#E5DCD0] bg-white py-2 pl-9 pr-3 text-base text-[#241812] outline-none placeholder:text-[#A89C94] focus:border-[#EB5E3D] focus:ring-4 focus:ring-[#EB5E3D]/15 sm:text-[13px]"
+        className="auth-field min-h-11 w-full rounded-xl border border-[#E5DCD0] bg-white py-2 pl-9 pr-3 text-base text-[#241812] outline-none placeholder:text-[#A89C94] focus:border-[#EB5E3D] focus:ring-4 focus:ring-[#EB5E3D]/15 min-[901px]:min-h-0 min-[901px]:text-[13px]"
       />
     </label>
   )

@@ -101,21 +101,21 @@ function ExampleRun() {
 
 export default function AuthShell({ children }) {
   return (
-    <div className="flex min-h-[100svh] flex-col items-center justify-center bg-[#F6F1EA] px-4 py-8 text-[#241812]" style={CANVAS}>
-      <Link href="/homepage" className="mb-6 inline-flex">
+    <div className="flex min-h-[100svh] flex-col items-center bg-[#F6F1EA] px-3 py-5 text-[#241812] sm:justify-center sm:px-4 sm:py-8" style={CANVAS}>
+      <Link href="/homepage" className="mb-3 inline-flex min-h-11 items-center sm:mb-6 sm:min-h-0">
         <Logo size={32} textClassName="text-xl" />
       </Link>
 
       <div className="grid w-full max-w-[460px] overflow-hidden rounded-2xl border border-[#E5DCD0] bg-white shadow-[0_24px_60px_-28px_rgba(36,24,18,0.28)] lg:max-w-[940px] lg:grid-cols-[1.05fr_1fr]">
-        <main className="flex items-center justify-center px-6 py-8 sm:px-12 sm:py-10">
-          <div className="w-full max-w-[360px]">{children}</div>
+        <main className="flex min-w-0 items-center justify-center px-5 py-6 sm:px-12 sm:py-10">
+          <div className="w-full min-w-0 max-w-[360px]">{children}</div>
         </main>
         <aside className="hidden items-center justify-center bg-[#241812] p-9 lg:flex">
           <ExampleRun />
         </aside>
       </div>
 
-      <Link href="/homepage" className="mt-6 text-sm text-[#736357] underline-offset-4 hover:text-[#241812] hover:underline">
+      <Link href="/homepage" className="mt-2 inline-flex min-h-11 items-center px-3 text-sm text-[#736357] underline-offset-4 hover:text-[#241812] hover:underline sm:mt-6 sm:min-h-0 sm:px-0">
         Back to home
       </Link>
     </div>

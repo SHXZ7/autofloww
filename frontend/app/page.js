@@ -1,11 +1,13 @@
 "use client"
 import { useCallback, useEffect, useState, useRef } from "react"
+import { Maximize, Plus } from "lucide-react"
 import ReactFlow, {
   addEdge,
   useNodesState,
   useEdgesState,
   Controls,
   Background,
+  Panel,
   applyNodeChanges,
   applyEdgeChanges,
 } from "reactflow"
@@ -18,6 +20,7 @@ import WorkflowControls from "../components/WorkflowControls"
 import StepPanel from "../components/editor/StepPanel"
 import AIChatBar from "../components/AIChatBar"
 import AppShell from "../components/shell/AppShell"
+import Modal from "../components/shell/Modal"
 import AgentSetup, { useAgentSetup } from "../components/AgentSetup"
 import { signature } from "../components/editor/workflowState"
 import AgentStreamView, { BACKDROP } from "../components/AgentStreamView"
@@ -447,6 +450,12 @@ function Editor() {
   const showGuide = setupIncomplete && !onboardingStatus.hasRunWorkflow && !hasWorkflowNodes &&
     !guideMinimized && viewMode === "canvas" && !pendingWorkflow && !isGenerating
   const showSetupBar = !agent && setupIncomplete && !showGuide
+  const switchMode = (mode) => {
+    if (isGenerating) return
+    setDockCollapsed(isMobile && hasWorkflowNodes)
+    setMobilePaletteOpen(false)
+    setViewMode(mode)
+  }
   const starterTemplates = ["Inbound Lead Qualification", "Daily Report Bot", "Gmail Ticket Digest"]
     .map((title) => TEMPLATES.find((template) => template.title === title))
     .filter(Boolean)
@@ -527,6 +536,7 @@ function Editor() {
         }}>
           <WorkflowControls
             agent={agent}
+            mobile={isMobile}
             runBlocked={isGenerating || (agent && Boolean(pendingWorkflow || !nodes.length || setup?.blocked))}
             onRunningChange={setRunning}
             nodeSidebarCollapsed={nodeSidebarCollapsed}
@@ -535,11 +545,10 @@ function Editor() {
         </div>
 
         {/* ── Main Content ── */}
-        <div style={{ display: 'flex', flex: 1, overflow: 'hidden', position: 'relative' }}>
+        <div className={`relative flex min-h-0 flex-1 overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
           {showGuide && (
             <div
               className="absolute inset-0 z-[42] overflow-y-auto bg-[#F6F1EA]/92 px-3 py-3 sm:px-6"
-              style={{ paddingBottom: isMobile ? '110px' : undefined }}
             >
               <div className="flex min-h-full items-start justify-center lg:items-center">
                 <GettingStarted
@@ -563,7 +572,7 @@ function Editor() {
           )}
 
           {showSetupBar && (
-            <div className="absolute left-1/2 top-3 z-[33] w-[calc(100%-20px)] max-w-[520px] -translate-x-1/2">
+            <div className={isMobile ? 'mx-2 mt-2 shrink-0' : 'absolute left-1/2 top-3 z-[33] w-[calc(100%-20px)] max-w-[520px] -translate-x-1/2'}>
               <SetupBar
                 status={onboardingStatus}
                 hasNodes={hasWorkflowNodes}
@@ -572,6 +581,33 @@ function Editor() {
                 onDismiss={dismissOnboarding}
               />
             </div>
+          )}
+
+          {isMobile && (
+            <div className="flex shrink-0 items-center justify-between gap-1.5 px-2 py-1.5">
+              <div className="flex items-center gap-1">
+                {!agent && <>
+                  <button type="button" onClick={() => setMobilePaletteOpen(true)} aria-haspopup="dialog"
+                    className="flex min-h-11 items-center gap-1 rounded-lg bg-[#30241E] px-2.5 text-xs font-semibold text-white">
+                    <Plus size={15} aria-hidden /> Add step
+                  </button>
+                  {hasWorkflowNodes && (
+                    <button type="button" aria-label="Fit canvas" onClick={() => flowRef.current?.fitView({ padding: 0.2, duration: 250 })}
+                      className="grid size-11 shrink-0 place-items-center rounded-lg border border-[#E5DCD0] bg-white">
+                      <Maximize size={16} aria-hidden />
+                    </button>
+                  )}
+                </>}
+                {reviewing && <WorkflowLinks api={API_BASE_URL} mobile />}
+              </div>
+              <ModeSwitcher mode={viewMode} onModeChange={switchMode} isMobile />
+            </div>
+          )}
+
+          {isMobile && !agent && mobilePaletteOpen && (
+            <Modal title="Add a step" onClose={() => setMobilePaletteOpen(false)} focusInput={false}>
+              <NodeSidebar onAdded={() => setMobilePaletteOpen(false)} />
+            </Modal>
           )}
 
           {/* Left Sidebar – node palette (desktop, canvas mode only) */}
@@ -596,62 +632,9 @@ function Editor() {
           )}
 
           {/* Canvas */}
-          <div style={{ flex: 1, position: 'relative', overflow: 'hidden',
-            ...(reviewing && { ...BACKDROP, display: 'grid', gridTemplateRows: 'minmax(0, 1fr) auto', gridTemplateColumns: 'minmax(0, 1fr)' }),
+          <div style={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative', overflow: 'hidden',
+            ...((isMobile || reviewing) && { ...BACKDROP, display: 'grid', gridTemplateRows: 'minmax(0, 1fr) auto', gridTemplateColumns: 'minmax(0, 1fr)' }),
           }} className="rf-canvas-bg">
-            {isMobile && !agent && (
-              <div style={{
-                position: 'absolute',
-                top: showSetupBar ? '70px' : '12px',
-                left: '10px',
-                right: '10px',
-                zIndex: 31,
-                display: 'flex',
-                justifyContent: 'flex-start',
-                pointerEvents: 'none',
-              }}>
-                <button
-                  onClick={() => {
-                    setMobilePaletteOpen((prev) => !prev)
-                  }}
-                  style={{
-                    pointerEvents: 'auto',
-                    border: 'none',
-                    borderRadius: '12px',
-                    background: '#30241e',
-                    color: '#fffdfa',
-                    borderWidth: '1px',
-                    borderStyle: 'solid',
-                    borderColor: '#E5DCD0',
-                    padding: '8px 10px',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    fontFamily: "var(--font-ui)",
-                  }}
-                >
-                  {mobilePaletteOpen ? 'Close' : '+ Add step'}
-                </button>
-              </div>
-            )}
-
-            {isMobile && !agent && mobilePaletteOpen && (
-              <div style={{
-                position: 'absolute',
-                top: showSetupBar ? '112px' : '54px',
-                left: '10px',
-                right: '10px',
-                bottom: '98px',
-                zIndex: 34,
-                borderRadius: '18px',
-                overflow: 'hidden',
-                border: '1px solid #E5DCD0',
-                boxShadow: '0 10px 30px rgba(36,24,18,0.12)',
-              }}>
-                <NodeSidebar onAdded={() => setMobilePaletteOpen(false)} />
-              </div>
-            )}
-
             {viewMode === "canvas" ? (
               <ReactFlow
                 nodes={nodes}
@@ -689,11 +672,17 @@ function Editor() {
                   variant="dots"
                 />
                 <Controls position="top-right" showInteractive={false} />
+                {isMobile && !hasWorkflowNodes && !pendingWorkflow && !isGenerating && (
+                  <Panel position="top-center" className="pointer-events-none !top-1/2 !m-0 w-[calc(100%-32px)] !-translate-y-1/2 px-3 text-center">
+                    <h1 className="text-xl font-bold tracking-tight text-[#241812]">Build a workflow</h1>
+                    <p className="mt-1 text-sm text-[#736357]">Add a step or describe what you want to automate.</p>
+                  </Panel>
+                )}
               </ReactFlow>
             ) : (
               <AgentStreamView
                 running={running}
-                onExample={setPrompt}
+                onExample={(example) => { setPrompt(example); setDockCollapsed(false) }}
                 ready={Boolean(setup && !setup.blocked && !isGenerating && !running)}
                 setup={setup && !isGenerating && !running ? <AgentSetup setup={setup} /> : null}
                 nodes={nodes}
@@ -707,42 +696,32 @@ function Editor() {
             )}
 
             {/* Bottom-Left View Mode Switcher */}
-            <div
-              style={isMobile
-                ? { position: 'absolute', top: showSetupBar ? '70px' : '12px', right: '10px', zIndex: 32 }
-                : { position: 'absolute', bottom: '20px', left: '20px', zIndex: 26 }}
-            >
-              <ModeSwitcher
-                mode={viewMode}
-                onModeChange={mode => {
-                  if (isGenerating) return
-                  setDockCollapsed(false)
-                  setMobilePaletteOpen(false)
-                  setViewMode(mode)
-                }}
-                isMobile={isMobile}
-              />
-            </div>
+            {!isMobile && <div className="absolute bottom-5 left-5 z-[26]">
+              <ModeSwitcher mode={viewMode} onModeChange={switchMode} />
+            </div>}
 
             {/* AI ChatBar - Centered when canvas is empty in canvas mode, docked to bottom in agent mode or when workflow has nodes */}
             <div
               style={{
                 position: 'absolute',
                 left: '50%',
-                ...(reviewing ? {
+                ...(isMobile ? {
                   position: 'relative', left: 'auto', justifySelf: 'center',
-                  width: isMobile ? 'calc(100% - 16px)' : 'min(760px, calc(100% - 24px))',
-                  margin: isMobile ? '8px 0 98px' : '10px 0 20px',
+                  width: '100%', margin: '4px 0 8px',
+                } : reviewing ? {
+                  position: 'relative', left: 'auto', justifySelf: 'center',
+                  width: 'min(760px, calc(100% - 24px))',
+                  margin: '10px 0 20px',
                 } : nodes.length === 0 && viewMode === "canvas"
                   ? {
                     top: '50%',
                     transform: 'translate(-50%, -50%)',
-                    width: isMobile ? 'calc(100% - 24px)' : 'min(760px, calc(100% - 32px))',
+                    width: 'min(760px, calc(100% - 32px))',
                   }
                   : {
-                    bottom: isMobile ? '98px' : '20px',
+                    bottom: '20px',
                     transform: 'translateX(-50%)',
-                    width: isMobile ? 'calc(100% - 16px)' : 'min(760px, calc(100% - 24px))',
+                    width: 'min(760px, calc(100% - 24px))',
                   }),
                 zIndex: 25,
                 pointerEvents: 'none',
@@ -779,7 +758,7 @@ function Editor() {
           </div>
 
           {!isMobile && viewMode === "canvas" && editingStepId && <StepPanel />}
-          {reviewing && <WorkflowLinks api={API_BASE_URL} mobile={isMobile} />}
+          {reviewing && !isMobile && <WorkflowLinks api={API_BASE_URL} />}
 
         </div>
       </div>

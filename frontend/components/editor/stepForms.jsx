@@ -6,9 +6,10 @@
  */
 
 import { useState } from "react"
-import { ArrowUpTrayIcon, DocumentIcon, XMarkIcon } from "@heroicons/react/24/outline"
+import { ArrowUpTrayIcon, DocumentIcon, PlusIcon, TrashIcon, XMarkIcon } from "@heroicons/react/24/outline"
 import { useFlowStore } from "../../stores/flowStore"
 import { describeCron } from "../../lib/nodeTypes"
+import { DEFAULT_FORM_FIELDS, FORM_FIELD_TYPES } from "../../lib/leadFormFields"
 import { Choice, CopyField, Note, Select, TextArea, TextField } from "./fields"
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net"
@@ -17,15 +18,17 @@ const AI_TYPES = new Set(["gpt", "claude", "gemini", "llama", "mistral"])
 
 export default function StepForm({ step, set }) {
   const { type, data } = step
-  if (AI_TYPES.has(type)) return <AiForm data={data} set={set} />
+  if (AI_TYPES.has(type)) return <AiForm stepType={type} data={data} set={set} />
   const Form = FORMS[type]
   return Form ? <Form data={data} set={set} id={step.id} /> : <Note>This step has no settings.</Note>
 }
 
-function AiForm({ data, set }) {
+function AiForm({ data, set, stepType }) {
   const models = useFlowStore((state) => state.availableModels)
-  const options = (models?.length ? models : [{ id: "openai/gpt-oss-120b", name: "GPT-OSS 120B" }]).map((model) => [model.id, model.name || model.id])
-  if (data.model && !options.some(([id]) => id === data.model)) options.unshift([data.model, data.model.split("/").pop()])
+  const options = models.map((model) => [model.id, model.provider + " · " + model.name])
+  const selected = data.model || (stepType === "gemini" ? "gemini" : "openai/gpt-oss-120b")
+  const available = options.some(([id]) => id === selected)
+  if (!available) options.unshift(["", "Choose an available model", true])
   // Older steps kept their instructions in the name, so show them until real ones are written
   const prompt = data.prompt ?? ""
   return (
@@ -38,12 +41,17 @@ function AiForm({ data, set }) {
         placeholder="For example: Summarise this email in three bullet points and say how urgent it is."
         help="What earlier steps produced, such as an email or document, is passed to the AI along with these instructions."
       />
-      <Select label="Model" value={data.model || options[0][0]} onChange={(value) => set({ model: value })} options={options} />
+      <Select label="Output" value={data.output_format ?? (prompt === "Extract vendor, invoice number, due date, currency, total, tax, and line-item summary." ? "invoice" : prompt === "Score this lead from 1-100 and return reasoning plus qualification status." ? "lead" : "auto")} onChange={(output_format) => set({ output_format })} options={[["auto", "Follow instructions"], ["invoice", "Invoice fields"], ["lead", "Lead qualification"]]} />
+      <Select label="Model" value={available ? selected : ""} help={available ? undefined : "The saved model is unavailable or hidden. Select a replacement or check Settings → AI models."} onChange={(value) => set({ model: value })} options={options} />
     </>
   )
 }
 
 function ImageForm({ data, set }) {
+  const provider = data.provider || "stability"
+  const providers = [["stability", "Stability AI (SDXL)"], ["gemini", "Gemini 3.1 Flash Image"], ["cloudflare", "Cloudflare Workers AI (FLUX.1 Schnell)"]]
+  if (provider === "openai") providers.push(["openai", "OpenAI (retired)"])
+  if (["hf", "huggingface"].includes(provider)) providers.push([provider, "Hugging Face"])
   return (
     <>
       <TextArea
@@ -55,13 +63,17 @@ function ImageForm({ data, set }) {
       />
       <Select
         label="Made with"
-        value={data.provider === "stability" ? "stability" : "openai"}
-        onChange={(value) => set({ provider: value })}
-        options={[["openai", "OpenAI"], ["stability", "Stability AI"]]}
-        help="Needs that service's key in Settings > API keys."
+        value={provider}
+        onChange={(value) => set(value === "cloudflare" ? { provider: value, size: "1024x1024" } : { provider: value })}
+        options={providers}
+        help={provider === "openai" ? "DALL-E 3 has retired. Choose Cloudflare, Stability AI or Gemini before running." : "Manage provider keys in Settings > API keys."}
       />
-      <Select label="Size" value={data.size || "1024x1024"} onChange={(value) => set({ size: value })} options={[["1024x1024", "Square (1024 × 1024)"], ["1792x1024", "Wide (1792 × 1024)"], ["1024x1792", "Tall (1024 × 1792)"]]} />
-      <Choice label="Quality" value={data.quality || "standard"} onChange={(value) => set({ quality: value })} options={[["standard", "Standard"], ["hd", "HD"]]} />
+      {provider === "cloudflare" ? <Note>FLUX.1 Schnell generates a 1024 × 1024 square image.</Note> : <Select
+        label="Shape"
+        value={data.size || "1024x1024"}
+        onChange={(value) => set({ size: value })}
+        options={[["1024x1024", "Square"], ["1792x1024", "Wide"], ["1024x1792", "Tall"]]}
+      />}
     </>
   )
 }
@@ -82,6 +94,19 @@ const LIVE_ADDRESS = /\/webhook\/trigger\/[0-9a-f]{32}$/
 
 function WebhookForm({ data, set }) {
   const address = LIVE_ADDRESS.test(data.webhook_url || "") ? data.webhook_url : ""
+  const fields = Array.isArray(data.form_fields) && data.form_fields.length ? data.form_fields : DEFAULT_FORM_FIELDS
+  const setFields = (next) => set({ form_fields: next })
+  const updateField = (index, changes) => setFields(fields.map((field, i) => i === index ? { ...field, ...changes } : field))
+  const addField = () => setFields([...fields, {
+    name: `additional_${fields.length + 1}`,
+    label: "Additional detail",
+    type: "text",
+    required: false,
+    max_length: 200,
+    autocomplete: "off",
+    custom: true,
+  }])
+  const canRemove = (field) => field.custom || !DEFAULT_FORM_FIELDS.some(defaultField => defaultField.name === field.name)
   return (
     <>
       {address ? (
@@ -98,6 +123,34 @@ function WebhookForm({ data, set }) {
       )}
       <Select label="Request type" value={data.method || "POST"} onChange={(value) => set({ method: value })} options={["POST", "GET", "PUT", "DELETE"].map((m) => [m, m])} />
       <TextField label="Note" value={data.description} onChange={(value) => set({ description: value })} placeholder="What calls this address" />
+      <Select label="Customer lead form" value={data.lead_form || "auto"} onChange={value => set({ lead_form: value })}
+        options={[["auto", "Automatic for lead workflows"], ["on", "Enabled"], ["off", "Disabled"]]} />
+      {(data.lead_form || "auto") !== "off" && <div className="space-y-3 rounded-xl border border-[#E5DCD0] bg-[#FCFAF7] p-3">
+        <div className="flex items-start gap-2">
+          <div className="flex-1">
+            <p className="text-[13px] font-semibold text-[#241812]">Customer form fields</p>
+            <p className="mt-1 text-xs leading-relaxed text-[#8A7C72]">These fields appear on the public form. Add workflow-specific details without changing the shared defaults.</p>
+          </div>
+          <button type="button" aria-label="Add form field" onClick={addField} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#E0D6CA] bg-white px-2 py-1.5 text-xs font-semibold text-[#5F5047] hover:border-[#241812]"><PlusIcon className="h-3.5 w-3.5" />Add field</button>
+        </div>
+        {fields.map((field, index) => <div key={`${field.name}-${index}`} className="rounded-lg border border-[#E5DCD0] bg-white p-2.5">
+          <div className="flex items-start gap-2">
+            <div className="grid flex-1 gap-2 sm:grid-cols-2">
+              <TextField label="Label" value={field.label} onChange={(label) => updateField(index, { label })} placeholder="What should we ask?" />
+              <Select label="Type" value={field.type || "text"} onChange={(type) => updateField(index, { type })} options={FORM_FIELD_TYPES} />
+            </div>
+            {canRemove(field) && <button type="button" aria-label={`Remove ${field.label || "form field"}`} onClick={() => setFields(fields.filter((_, i) => i !== index))} className="mt-6 rounded-lg p-1.5 text-[#A93E21] hover:bg-[#FDEAE4]"><TrashIcon className="h-4 w-4" /></button>}
+          </div>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            <TextField label="Field key" value={field.name} onChange={(name) => updateField(index, { name: name.toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 32) })} placeholder="additional_detail" mono />
+            <TextField label="Placeholder" value={field.placeholder || ""} onChange={(placeholder) => updateField(index, { placeholder })} placeholder="Optional hint" />
+          </div>
+          <label className="mt-2 flex items-center gap-2 text-xs font-semibold text-[#5F5047]">
+            <input type="checkbox" checked={field.required !== false} onChange={(event) => updateField(index, { required: event.target.checked })} /> Required
+          </label>
+        </div>)}
+      </div>}
+      <Note>Run the workflow to activate changes. Find the form link in Agent mode under Workflow links.</Note>
     </>
   )
 }
@@ -133,12 +186,14 @@ function WhatsAppForm({ data, set }) {
 }
 
 function SheetsForm({ data, set }) {
+  const read = (data.operation || (["Read Sheet", "Read KPI Source"].includes(data.label) ? "read" : "append")) === "read"
   const values = Array.isArray(data.values) ? data.values.join(", ") : data.values || ""
   return (
     <>
-      <TextField label="Spreadsheet ID" value={data.spreadsheet_id} onChange={(value) => set({ spreadsheet_id: value })} mono placeholder="Leave empty to create one" help="The long code in the sheet's web address. Leave empty and AutoFlow finds or creates an “AutoFlow Automations” sheet." />
-      <TextField label="Where to write" value={data.range} onChange={(value) => set({ range: value })} mono placeholder="First tab (automatic)" help="Leave blank to append to the first visible tab, or enter a tab name or cell range." />
-      <TextArea label="Row values" value={values} onChange={(value) => set({ values: value.split(",").map((v) => v.trim()) })} rows={2} placeholder="Leave empty to use what earlier steps found" help="Separate values with commas." />
+      <Select label="Operation" value={read ? "read" : "append"} onChange={(operation) => set({ operation })} options={[["read", "Read rows"], ["append", "Append rows"]]} />
+      <TextField label="Spreadsheet ID" value={data.spreadsheet_id} onChange={(value) => set({ spreadsheet_id: value })} mono placeholder="Spreadsheet ID or URL" help={read ? "Enter the source spreadsheet ID or URL to read rows." : "Leave blank to create a spreadsheet for this workflow and reuse it on later runs."} />
+      <TextField label={read ? "Where to read" : "Where to write"} value={data.range} onChange={(value) => set({ range: value })} mono placeholder="First tab (automatic)" help="Enter a range such as Metrics!A1:F50 or leave blank for the first tab." />
+      {!read && <TextArea label="Row values" value={values} onChange={(value) => set({ values: value.trim() ? value.split(",").map((v) => v.trim()) : [] })} rows={2} placeholder="Leave empty to use what earlier steps found" help="Separate values with commas." />}
     </>
   )
 }

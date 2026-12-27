@@ -18,6 +18,10 @@ export function signature(nodes = [], edges = []) {
   ])
 }
 
+export function hasUnfinishedInput(editor) {
+  return Boolean(editor.prompt || editor.pendingWorkflow || editor.isGenerating || editor.answer || editor.draftName)
+}
+
 /** "just now", "5 min ago", "3 h ago" or the date. */
 export function savedAgo(value, now = Date.now()) {
   const date = serverDate(value)

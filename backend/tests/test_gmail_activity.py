@@ -36,6 +36,30 @@ class GmailActivityTests(unittest.IsolatedAsyncioTestCase):
         mocks.start()
         self.addCleanup(mocks.stop)
 
+    async def test_restore_listener_status_without_delivery(self):
+        key = "a" * 32
+        database = MagicMock()
+        database.webhook_triggers.find.return_value.__aiter__.return_value = [
+            {"_id": key, "user_id": self.user, "workflow_id": "saved", "node_id": "hook",
+             "flow": {"nodes": [], "edges": []}},
+        ]
+        with patch.object(main, "get_database", return_value=database), patch.object(main, "webhook_triggers", {}):
+            self.assertEqual(await main._restore_saved_webhooks(), 1)
+            self.assertTrue((await main.get_workflow_status("saved", self.user))["is_active"])
+            self.assertFalse((await main.get_workflow_status("saved", "another"))["is_active"])
+            self.engine.assert_not_awaited()
+
+    async def test_webhook_and_schedule_publish_destinations(self):
+        flow = main.Workflow(nodes=self.nodes, edges=self.edges, workflow_id="saved")
+        key = main._active_run_key(self.user, "saved")
+        self.activity[key] = {"is_active": True, "status": "active"}
+        for source, nodes in [("webhook", flow.nodes), ("schedule", None)]:
+            self.engine.return_value = {"sheet": "Google Sheets updated successfully. Appended 1 row(s) to spreadsheet: https://docs.google.com/spreadsheets/d/example"}
+            await main._run_automatically(self.user, flow, nodes)
+            status = await main.get_workflow_status("saved", self.user)
+            self.assertEqual(status["last_run"]["source"], source)
+            self.assertEqual(status["last_run"]["results"], self.engine.return_value)
+
     async def test_background_run_is_visible_and_empty_poll_preserves_it(self):
         workflow_id = "current_canvas"
         key = main._active_run_key(self.user, workflow_id)

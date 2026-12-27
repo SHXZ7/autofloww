@@ -7,29 +7,15 @@
 
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
-import { usePathname, useRouter } from "next/navigation"
+import { useRouter } from "next/navigation"
 import {
-  BoltIcon,
   CheckCircleIcon,
-  Cog6ToothIcon,
-  DocumentDuplicateIcon,
   ExclamationCircleIcon,
   InformationCircleIcon,
-  PlayCircleIcon,
-  RectangleStackIcon,
   XMarkIcon,
 } from "@heroicons/react/24/outline"
 import { useAuthStore } from "../../stores/authStore"
 import TopNav from "../TopNav"
-import MobileBottomNav from "../MobileBottomNav"
-
-const MOBILE_NAV_ITEMS = [
-  { href: "/", label: "Flow", icon: BoltIcon },
-  { href: "/workflows", label: "Workflows", icon: RectangleStackIcon },
-  { href: "/templates", label: "Templates", icon: DocumentDuplicateIcon },
-  { href: "/runs", label: "Runs", icon: PlayCircleIcon },
-  { href: "/settings", label: "Settings", icon: Cog6ToothIcon },
-]
 
 const PHONE = "(max-width: 900px)"
 const onPhoneChange = (callback) => {
@@ -50,7 +36,6 @@ export const useNotify = () => useContext(NotifyContext)
 /** Its children only render once signed in, so they can fetch straight away. */
 export default function AppShell({ children }) {
   const router = useRouter()
-  const pathname = usePathname()
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
   const user = useAuthStore((state) => state.user)
   const loading = useAuthStore((state) => state.loading)
@@ -78,14 +63,11 @@ export default function AppShell({ children }) {
 
   return (
     <NotifyContext.Provider value={notify}>
-      <div className="flex h-[100dvh] overflow-hidden bg-[#F6F1EA] text-[#241812]">
-        {!isMobile && <TopNav />}
+      <div className="app-shell fixed inset-0 flex overflow-hidden bg-[#F6F1EA] text-[#241812]">
+        <TopNav mobile={isMobile} />
 
-        <main className="min-w-0 flex-1 overflow-y-auto">
+        <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none">
           {children}
-          {isMobile && (
-            <MobileBottomNav items={MOBILE_NAV_ITEMS} pathname={pathname} onNavigate={(href) => router.push(href)} />
-          )}
         </main>
 
         {toast && (

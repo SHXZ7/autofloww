@@ -44,4 +44,9 @@ def _parse_lead_analysis(analysis):
 
 def build_lead_rows(payload, analysis):
     score, reasoning = _parse_lead_analysis(analysis)
-    return [LEAD_HEADERS, [*(payload[field] for field in LEAD_FIELDS), score, reasoning]]
+    extra_fields = [field for field in payload if field not in LEAD_FIELDS]
+    extra_headers = [field.replace("_", " ").title() for field in extra_fields]
+    return [
+        [*LEAD_HEADERS[:4], *extra_headers, *LEAD_HEADERS[4:]],
+        [*(payload[field] for field in LEAD_FIELDS), *(payload[field] for field in extra_fields), score, reasoning],
+    ]

@@ -9,7 +9,8 @@ ALLOWED_NODES = {
     "gpt",
     "claude", 
     "gemini",
-    "llama",        # or whatever string you pass for llama
+    "llama",
+    "mistral",
     
     # Integrations
     "webhook",
@@ -29,7 +30,7 @@ ALLOWED_NODES = {
     # Automation
     "schedule",
     "gmail_trigger",
-    "delay",        # ← in your UI but no data handler yet, just add it
+    "delay",
     
     # Utilities
     "document_parser",
@@ -80,6 +81,7 @@ class Workflow(BaseModel):
     edges: List[Edge]
     name: Optional[str] = None
     workflow_id: Optional[str] = None
+    sheet_scope: Optional[str] = None
     required_inputs: Optional[List[Dict[str, Any]]] = None
 
     class Config:

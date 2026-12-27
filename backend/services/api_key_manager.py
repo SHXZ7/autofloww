@@ -1,5 +1,6 @@
 import os
 import sys
+from .gemini import server_key as gemini_server_key
 from typing import Optional, Dict, Any
 
 # Add the backend directory to Python path for imports
@@ -112,6 +113,18 @@ class UserAPIManager:
             print(f"Error getting OpenAI key: {str(e)}")
             return os.getenv("OPENAI_API_KEY") if self._allow_server_fallback() else None
     
+    async def get_anthropic_key(self) -> Optional[str]:
+        user = await self._get_user_data()
+        encrypted = ((user or {}).get("api_keys") or {}).get("anthropic")
+        return decrypt_api_key(encrypted) if encrypted else None
+
+    async def get_gemini_key(self) -> Optional[str]:
+        user = await self._get_user_data()
+        encrypted = ((user or {}).get("api_keys") or {}).get("gemini")
+        if encrypted:
+            return decrypt_api_key(encrypted)
+        return gemini_server_key() if self._allow_server_fallback() else None
+
     async def get_groq_key(self) -> Optional[str]:
         """Get Groq API key for the user"""
         try:
@@ -130,6 +143,23 @@ class UserAPIManager:
             print(f"Error getting Groq key: {str(e)}")
             return os.getenv("GROQ_API_KEY") if self._allow_server_fallback() else None
     
+    async def get_cloudflare_credentials(self):
+        from .cloudflare_ai import valid_pair
+        user = await self._get_user_data()
+        if not user:
+            return None
+        keys = user.get("api_keys") or {}
+        # Never combine a user's token with the server account, or vice versa.
+        if keys.get("cloudflare_account_id") or keys.get("cloudflare_api_token"):
+            account = await self.get_api_key("cloudflare_account_id")
+            token = await self.get_api_key("cloudflare_api_token")
+        elif self._allow_server_fallback():
+            account = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+            token = os.getenv("CLOUDFLARE_API_TOKEN")
+        else:
+            return None
+        return (account, token) if valid_pair(account, token) else None
+
     async def get_stability_key(self) -> Optional[str]:
         """Get Stability API key for the user"""
         try:
@@ -253,6 +283,7 @@ class UserAPIManager:
             "gmail": ["gmail_token_json"],
             "whatsapp": ["whatsapp_token", "whatsapp_phone_number_id"],
             "twitter": ["twitter_api_key", "twitter_api_secret", "twitter_access_token", "twitter_access_secret"],
+            "cloudflare": ["cloudflare_account_id", "cloudflare_api_token"],
             "stability": ["stability"],
             "github": ["github"],
             "linkedin": ["linkedin_token"],

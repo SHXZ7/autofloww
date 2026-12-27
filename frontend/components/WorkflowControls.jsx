@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react"
 import {
   CheckIcon,
   DocumentDuplicateIcon,
@@ -19,12 +20,12 @@ import {
   StopIcon,
   TrashIcon,
 } from "@heroicons/react/24/outline"
-import { useFlowStore } from "../stores/flowStore"
+import { useEditorField, useFlowStore } from "../stores/flowStore"
 import { useNotify } from "./shell/AppShell"
 import ConfirmDialog from "./shell/ConfirmDialog"
 import { Spinner } from "./shell/ui"
 import { GoogleSetupDialog, OpenDialog, SaveDialog } from "./editor/EditorDialogs"
-import { runSummary, savedAgo, signature } from "./editor/workflowState"
+import { hasUnfinishedInput, runSummary, savedAgo, signature } from "./editor/workflowState"
 import { nodeType } from "../lib/nodeTypes"
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net"
@@ -40,7 +41,7 @@ const quiet = `${barButton} border-[#E0D6CA] bg-white text-[#241812] enabled:hov
 const run = `${barButton} border-[#EB5E3D] bg-[#EB5E3D] text-white enabled:hover:border-[#D94F2F] enabled:hover:bg-[#D94F2F] disabled:opacity-60`
 const stop = `${barButton} border-[#F0C4BC] bg-[#FDF1EF] text-[#B33A18] enabled:hover:border-[#C2441F] disabled:opacity-60`
 
-export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggleNodeSidebar = () => {} }) {
+export default function WorkflowControls({ agent = false, runBlocked = false, onRunningChange, nodeSidebarCollapsed = false, onToggleNodeSidebar = () => {} }) {
   const router = useRouter()
   const notify = useNotify()
   const nodes = useFlowStore((state) => state.nodes)
@@ -54,8 +55,9 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
 
   const [dialog, setDialog] = useState(null) // which pop-up is open, with what it needs
   const [saving, setSaving] = useState(false)
-  const [running, setRunning] = useState(false)
-  const [draftName, setDraftName] = useState("") // a name typed before the first save
+  const [running, setRunning] = useEditorField("running")
+  useEffect(() => { onRunningChange?.(running) }, [running, onRunningChange])
+  const [draftName, setDraftName] = useEditorField("draftName") // a name typed before the first save
   const [editingName, setEditingName] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [now, setNow] = useState(() => Date.now())
@@ -89,6 +91,7 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
   const dirty = currentWorkflowId
     ? Boolean(stored) && signature(nodes, edges) !== signature(stored.nodes, stored.edges)
     : nodes.length > 0
+  const unfinished = useFlowStore(state => hasUnfinishedInput(state.editor))
   const scheduleNodes = nodes.filter((node) => node.type === "schedule")
 
   // Warn before the tab is closed with unsaved work
@@ -172,7 +175,7 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
 
   // ── Switching workflows ──────────────────────────────────────────────────
   const unlessUnsaved = (action, what) => {
-    if (dirty) setDialog({ kind: "discard", then: action, what })
+    if (dirty || unfinished) setDialog({ kind: "discard", then: action, what })
     else action()
   }
 
@@ -197,7 +200,7 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
       setDialog(null)
       return true
     }
-    if (dirty) {
+    if (dirty || unfinished) {
       setDialog({ kind: "discard", then: proceed, what: `open "${workflow.name || "Unnamed workflow"}"` })
       return true
     }
@@ -213,6 +216,7 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
 
   // ── Running ──────────────────────────────────────────────────────────────
   const startRun = async () => {
+    if (runBlocked || busy) return
     if (nodes.length === 0) {
       notify("Add a step before running", "info", { detail: "Drag one in from the left, or describe a workflow below." })
       return
@@ -223,6 +227,7 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
       return
     }
 
+    const canvasActivityId = useFlowStore.getState().canvasActivityId
     const googleSteps = nodes
       .filter((node) => GOOGLE_STEPS.has(node.type))
       .map((node) => ({ id: node.id, type: node.type, label: node.data?.label || nodeType(node.type).label }))
@@ -239,9 +244,9 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
       }
     }
 
+    if (canvasActivityId !== useFlowStore.getState().canvasActivityId) return
     setRunning(true)
     if (!nodes.some((node) => node.type === "gmail_trigger")) setLastRun(null)
-    const canvasActivityId = useFlowStore.getState().canvasActivityId
     // Whether the saved workflow had no unsaved edits, so a new webhook address can be saved quietly
     const wasSaved = Boolean(currentWorkflowId) && !dirty
     const started = performance.now()
@@ -252,6 +257,7 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
         body: JSON.stringify({ nodes, edges, name, workflow_id: currentWorkflowId || null, canvas_activity_id: canvasActivityId }),
       })
       const result = await response.json()
+      if (canvasActivityId !== useFlowStore.getState().canvasActivityId) return
       if (response.status === 409) {
         setActiveWorkflowKey(currentWorkflowId || "current_canvas")
         setWorkflowStatus("active")
@@ -269,7 +275,8 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
         // Webhook steps get their secret address from the server
         const addresses = Object.entries(result.webhooks || {})
         for (const [stepId, key] of addresses) {
-          updateNodeData(stepId, { webhook_url: `${API_BASE_URL}/webhook/trigger/${key}` })
+          const address = new URL(`${API_BASE_URL}/webhook/trigger/${key}`, window.location.origin)
+          updateNodeData(stepId, { webhook_url: address.href })
         }
         if (addresses.length && wasSaved) await updateWorkflow()
         const summary = runSummary({ ...result, is_active: nowLive }, (performance.now() - started) / 1000)
@@ -278,7 +285,7 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
     } catch (error) {
       notify("The run could not start", "error", { detail: error.message })
     }
-    setRunning(false)
+    if (canvasActivityId === useFlowStore.getState().canvasActivityId) setRunning(false)
   }
 
   const stopRun = async () => {
@@ -325,7 +332,7 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
   return (
     <div className="flex w-full items-center gap-2 sm:gap-3">
       {/* The step list is a pop-over on phones, opened from the canvas */}
-      <div className="hidden shrink-0 items-center gap-3 min-[901px]:flex">
+      {!agent && <div className="hidden shrink-0 items-center gap-3 min-[901px]:flex">
         <button
           type="button"
           onClick={onToggleNodeSidebar}
@@ -334,14 +341,10 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
           title={`${nodeSidebarCollapsed ? "Show" : "Hide"} the step list (Ctrl+B)`}
           className={iconButton}
         >
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <rect width="18" height="18" x="3" y="3" rx="2" />
-            <path d="M9 3v18" />
-            {nodeSidebarCollapsed ? <path d="M14 9l3 3-3 3" /> : <path d="M16 15l-3-3 3-3" />}
-          </svg>
+          {nodeSidebarCollapsed ? <PanelLeftOpen aria-hidden size={19} /> : <PanelLeftClose aria-hidden size={19} />}
         </button>
         <span aria-hidden="true" className="h-6 w-px bg-[#E5DCD0]" />
-      </div>
+      </div>}
 
       {/* Name and save state */}
       <div className="min-w-0 flex-1">
@@ -457,7 +460,7 @@ export default function WorkflowControls({ nodeSidebarCollapsed = false, onToggl
             <span className="hidden sm:inline">Stop</span>
           </button>
         ) : (
-          <button type="button" onClick={startRun} disabled={busy} aria-label={busy ? "Running" : "Run"} className={`${run} max-sm:w-9 max-sm:px-0`}>
+          <button type="button" onClick={startRun} disabled={busy || runBlocked} aria-label={busy ? "Running" : "Run"} className={`${run} max-sm:w-9 max-sm:px-0`}>
             {busy ? <Spinner /> : <PlayIcon aria-hidden="true" className="h-4 w-4" />}
             <span className="hidden sm:inline">{busy ? "Running…" : "Run"}</span>
           </button>

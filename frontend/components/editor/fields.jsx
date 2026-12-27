@@ -70,8 +70,8 @@ export function Select({ label, help, value, onChange, options }) {
       {(id) => (
         <div className="relative">
           <select id={id} value={value} onChange={(event) => onChange(event.target.value)} className={`${box} cursor-pointer appearance-none pr-9`}>
-            {options.map(([optionValue, optionLabel]) => (
-              <option key={optionValue} value={optionValue}>{optionLabel}</option>
+            {options.map(([optionValue, optionLabel, disabled]) => (
+              <option disabled={disabled} key={optionValue} value={optionValue}>{optionLabel}</option>
             ))}
           </select>
           <ChevronDownIcon aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8A7C72]" />

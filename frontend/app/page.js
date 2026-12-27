@@ -10,7 +10,7 @@ import ReactFlow, {
   applyEdgeChanges,
 } from "reactflow"
 import "reactflow/dist/style.css"
-import { useFlowStore } from "../stores/flowStore"
+import { useEditorField, useFlowStore } from "../stores/flowStore"
 import { useAuthStore } from "../stores/authStore"
 import CustomNode from "../components/CustomNode"
 import NodeSidebar, { STEP_DRAG_TYPE } from "../components/NodeSidebar"
@@ -18,7 +18,10 @@ import WorkflowControls from "../components/WorkflowControls"
 import StepPanel from "../components/editor/StepPanel"
 import AIChatBar from "../components/AIChatBar"
 import AppShell from "../components/shell/AppShell"
-import AgentStreamView from "../components/AgentStreamView"
+import AgentSetup, { useAgentSetup } from "../components/AgentSetup"
+import { signature } from "../components/editor/workflowState"
+import AgentStreamView, { BACKDROP } from "../components/AgentStreamView"
+import WorkflowLinks from "../components/WorkflowLinks"
 import { removeDraftStep } from "../lib/draft"
 import ModeSwitcher from "../components/ModeSwitcher"
 import { useRouter } from 'next/navigation';
@@ -68,14 +71,15 @@ function Editor() {
   const setEditingStep = useFlowStore((state) => state.setEditingStep)
   const { isAuthenticated, user } = useAuthStore()
   const router = useRouter()
-  const [prompt, setPrompt] = useState("")
-  const [isGenerating, setIsGenerating] = useState(false)
-  const [generateError, setGenerateError] = useState("")
+  const [prompt, setPrompt] = useEditorField("prompt")
+  const [, setRequestText] = useEditorField("requestText")
+  const [isGenerating, setIsGenerating] = useEditorField("isGenerating")
+  const [generateError, setGenerateError] = useEditorField("generateError")
   const [dockCollapsed, setDockCollapsed] = useState(false)
   const [nodeSidebarCollapsed, setNodeSidebarCollapsed] = useState(false)
-  const [pendingWorkflow, setPendingWorkflow] = useState(null)
-  const [pendingSummary, setPendingSummary] = useState("")
-  const [lastAction, setLastAction] = useState(null)
+  const [pendingWorkflow, setPendingWorkflow] = useEditorField("pendingWorkflow")
+  const [pendingSummary, setPendingSummary] = useEditorField("pendingSummary")
+  const [lastAction, setLastAction] = useEditorField("lastAction")
   const [onboardingDismissed, setOnboardingDismissed] = useState(false)
   const [guideMinimized, setGuideMinimized] = useState(false)
   const flowRef = useRef(null)
@@ -87,8 +91,14 @@ function Editor() {
   })
   const [isMobile, setIsMobile] = useState(false)
   const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false)
-  const [viewMode, setViewMode] = useState("canvas") // "canvas" | "agent"
+  const [viewMode, setViewMode] = useEditorField("viewMode") // "canvas" | "agent"
   const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net"
+
+  const [requirements, setRequirements] = useEditorField("requirements")
+  const [running, setRunning] = useState(false)
+  const live = useFlowStore(state => state.workflowStatus === "active")
+  const agent = viewMode === "agent"
+  const setup = useAgentSetup(agent && !pendingWorkflow, requirements, API_BASE_URL)
 
   // Keyboard shortcut Ctrl+B / Cmd+B to toggle node palette
   useEffect(() => {
@@ -105,20 +115,6 @@ function Editor() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
-
-  // Load pending template from localStorage (set by template page before navigation)
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('af_pending_template')
-      if (raw) {
-        localStorage.removeItem('af_pending_template')
-        const { nodes: tNodes, edges: tEdges } = JSON.parse(raw)
-        if (tNodes && tNodes.length > 0) {
-          loadTemplate(tNodes, tEdges || [])
-        }
-      }
-    } catch (e) { /* ignore */ }
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const dismissKey = `af_onboarding_dismissed:${user?.id || user?._id || user?.email || ''}`
 
@@ -290,6 +286,10 @@ function Editor() {
   }, [])
 
   const requestWorkflow = useCallback(async (endpoint, payload, actionMeta) => {
+    const before = useFlowStore.getState()
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 90000)
+    setRequestText(actionMeta.instruction || actionMeta.request || "")
     setIsGenerating(true)
     setGenerateError("")
 
@@ -306,6 +306,7 @@ function Editor() {
           "Authorization": `Bearer ${token}`,
         },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       })
 
       const data = await res.json()
@@ -313,20 +314,44 @@ function Editor() {
         throw new Error(data?.detail || data?.error || "Failed to generate workflow")
       }
 
-      setPendingWorkflow({
-        nodes: data.nodes || [],
-        edges: data.edges || [],
-        requiredInputs: data.required_inputs || [],
-      })
+      if (!Array.isArray(data.nodes) || !data.nodes.length || data.nodes.some(n => !n?.id || !Object.hasOwn(nodeTypes, n.type) || !n.data || Array.isArray(n.data) || typeof n.data !== "object") ||
+          !Array.isArray(data.edges) || data.edges.some(e => !e?.source || !e.target)) {
+        throw new Error("I couldn’t build a usable workflow. Try describing the steps again.")
+      }
+      const draft = {
+        fresh: actionMeta.kind === "generate" || actionMeta.fresh,
+        nodes: data.nodes,
+        edges: data.edges,
+        requiredInputs: Array.isArray(data.required_inputs) ? data.required_inputs : [],
+      }
+      if (useFlowStore.getState().canvasActivityId !== before.canvasActivityId) return
+      if (agent) {
+        const current = useFlowStore.getState()
+        if (current.canvasActivityId !== before.canvasActivityId || signature(current.nodes, current.edges) !== signature(before.nodes, before.edges)) {
+          throw new Error("Your workflow changed while I was working. Please try again.")
+        }
+        if (draft.fresh) current.newWorkflow({ viewMode: "agent" })
+        current.setLastRun(null)
+        loadGeneratedWorkflow(draft)
+        setRequirements({ id: useFlowStore.getState().canvasActivityId, inputs: draft.requiredInputs })
+        setPendingWorkflow(null)
+        setPendingSummary("")
+        setLastAction(actionMeta)
+        return
+      }
+      setPendingWorkflow(draft)
       setPendingSummary(summarizeWorkflow(data))
       setLastAction(actionMeta)
     } catch (err) {
+      if (useFlowStore.getState().canvasActivityId !== before.canvasActivityId) return
       // Shown in the chat bar
-      setGenerateError(err?.message || "Failed to generate workflow. Try again.")
+      setGenerateError(err?.name === "AbortError" ? "The workflow request timed out. Please try again." : err?.message || "Failed to generate workflow. Try again.")
+      setPrompt(previous => previous || actionMeta.instruction || actionMeta.request || "")
     } finally {
-      setIsGenerating(false)
+      clearTimeout(timeout)
+      if (useFlowStore.getState().canvasActivityId === before.canvasActivityId) setIsGenerating(false)
     }
-  }, [API_BASE_URL, summarizeWorkflow])
+  }, [API_BASE_URL, summarizeWorkflow, agent, loadGeneratedWorkflow, setRequestText, setGenerateError, setIsGenerating, setLastAction, setPendingSummary, setPendingWorkflow, setPrompt, setRequirements])
 
   const handleGenerate = useCallback(async (customPrompt) => {
     const userPrompt = (typeof customPrompt === "string" ? customPrompt : prompt).trim()
@@ -360,7 +385,7 @@ function Editor() {
           edges: activeWorkflow.edges || [],
         },
       },
-      { kind: "modify", instruction }
+      { kind: "modify", instruction, fresh: pendingWorkflow?.fresh ?? false, source: activeWorkflow }
     )
   }, [prompt, isGenerating, pendingWorkflow, nodes, edges, model, requestWorkflow, handleGenerate, setPrompt])
 
@@ -370,9 +395,9 @@ function Editor() {
       setPendingSummary("")
       return
     }
-    setPendingWorkflow(updatedWorkflow)
+    setPendingWorkflow(previous => ({ ...updatedWorkflow, fresh: previous?.fresh }))
     setPendingSummary(summarizeWorkflow(updatedWorkflow))
-  }, [summarizeWorkflow])
+  }, [summarizeWorkflow, setPendingSummary, setPendingWorkflow])
 
   const handleRegenerate = useCallback(async () => {
     if (!lastAction || isGenerating) return
@@ -383,7 +408,7 @@ function Editor() {
         {
           instruction: lastAction.instruction,
           model,
-          workflow: { nodes, edges },
+          workflow: { nodes: lastAction.source.nodes, edges: lastAction.source.edges },
         },
         lastAction
       )
@@ -395,30 +420,33 @@ function Editor() {
       { request: lastAction.request, model },
       lastAction
     )
-  }, [lastAction, isGenerating, model, nodes, edges, requestWorkflow])
+  }, [lastAction, isGenerating, model, requestWorkflow])
 
   const handleConfirmPreview = useCallback((customWorkflow) => {
     const targetWf = (customWorkflow && customWorkflow.nodes) ? customWorkflow : pendingWorkflow
     if (!targetWf) return
+    if (pendingWorkflow?.fresh) useFlowStore.getState().newWorkflow()
     loadGeneratedWorkflow(targetWf)
+    setRequirements({ id: useFlowStore.getState().canvasActivityId, inputs: targetWf.requiredInputs || [] })
     setPendingWorkflow(null)
     setPendingSummary("")
     setGenerateError("")
-  }, [pendingWorkflow, loadGeneratedWorkflow])
+  }, [pendingWorkflow, loadGeneratedWorkflow, setGenerateError, setPendingSummary, setPendingWorkflow, setRequirements])
 
   const handleDiscardPreview = useCallback(() => {
     setPendingWorkflow(null)
     setPendingSummary("")
     setGenerateError("")
-  }, [])
+  }, [setGenerateError, setPendingSummary, setPendingWorkflow])
 
   const hasWorkflowNodes = nodes.length > 0
+  const reviewing = agent && hasWorkflowNodes && !pendingWorkflow?.nodes?.length
   // Wait for the first status check, so finished accounts do not see the guide flash past
   const setupIncomplete = !onboardingDismissed && onboardingStatus.loaded &&
     (!onboardingStatus.hasGoogleToken || !onboardingStatus.hasRunWorkflow)
   const showGuide = setupIncomplete && !onboardingStatus.hasRunWorkflow && !hasWorkflowNodes &&
     !guideMinimized && viewMode === "canvas" && !pendingWorkflow && !isGenerating
-  const showSetupBar = setupIncomplete && !showGuide
+  const showSetupBar = !agent && setupIncomplete && !showGuide
   const starterTemplates = ["Inbound Lead Qualification", "Daily Report Bot", "Gmail Ticket Digest"]
     .map((title) => TEMPLATES.find((template) => template.title === title))
     .filter(Boolean)
@@ -498,6 +526,9 @@ function Editor() {
           zIndex: 39,
         }}>
           <WorkflowControls
+            agent={agent}
+            runBlocked={isGenerating || (agent && Boolean(pendingWorkflow || !nodes.length || setup?.blocked))}
+            onRunningChange={setRunning}
             nodeSidebarCollapsed={nodeSidebarCollapsed}
             onToggleNodeSidebar={() => setNodeSidebarCollapsed((prev) => !prev)}
           />
@@ -545,9 +576,9 @@ function Editor() {
 
           {/* Left Sidebar – node palette (desktop, canvas mode only) */}
           {!isMobile && viewMode === "canvas" && (
-            <div style={{
-              width: nodeSidebarCollapsed ? '0px' : '230px',
-              minWidth: nodeSidebarCollapsed ? '0px' : '230px',
+            <div inert={nodeSidebarCollapsed} style={{
+              width: nodeSidebarCollapsed ? '0px' : '256px',
+              minWidth: nodeSidebarCollapsed ? '0px' : '256px',
               borderRight: nodeSidebarCollapsed ? 'none' : '1px solid #E5DCD0',
               background: '#FFFFFF',
               overflow: 'hidden',
@@ -558,15 +589,17 @@ function Editor() {
               opacity: nodeSidebarCollapsed ? 0 : 1,
               pointerEvents: nodeSidebarCollapsed ? 'none' : 'auto',
             }}>
-              <div style={{ width: '230px', minWidth: '230px', height: '100%', display: 'flex', flexDirection: 'column' }}>
+              <div style={{ width: '256px', height: '100%', display: 'flex', flexDirection: 'column' }}>
                 <NodeSidebar />
               </div>
             </div>
           )}
 
           {/* Canvas */}
-          <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }} className="rf-canvas-bg">
-            {isMobile && (
+          <div style={{ flex: 1, position: 'relative', overflow: 'hidden',
+            ...(reviewing && { ...BACKDROP, display: 'grid', gridTemplateRows: 'minmax(0, 1fr) auto', gridTemplateColumns: 'minmax(0, 1fr)' }),
+          }} className="rf-canvas-bg">
+            {isMobile && !agent && (
               <div style={{
                 position: 'absolute',
                 top: showSetupBar ? '70px' : '12px',
@@ -584,9 +617,9 @@ function Editor() {
                   style={{
                     pointerEvents: 'auto',
                     border: 'none',
-                    borderRadius: '9px',
-                    background: '#FFFFFF',
-                    color: '#241812',
+                    borderRadius: '12px',
+                    background: '#30241e',
+                    color: '#fffdfa',
                     borderWidth: '1px',
                     borderStyle: 'solid',
                     borderColor: '#E5DCD0',
@@ -602,7 +635,7 @@ function Editor() {
               </div>
             )}
 
-            {isMobile && mobilePaletteOpen && (
+            {isMobile && !agent && mobilePaletteOpen && (
               <div style={{
                 position: 'absolute',
                 top: showSetupBar ? '112px' : '54px',
@@ -610,7 +643,7 @@ function Editor() {
                 right: '10px',
                 bottom: '98px',
                 zIndex: 34,
-                borderRadius: '12px',
+                borderRadius: '18px',
                 overflow: 'hidden',
                 border: '1px solid #E5DCD0',
                 boxShadow: '0 10px 30px rgba(36,24,18,0.12)',
@@ -659,12 +692,16 @@ function Editor() {
               </ReactFlow>
             ) : (
               <AgentStreamView
+                running={running}
+                onExample={setPrompt}
+                ready={Boolean(setup && !setup.blocked && !isGenerating && !running)}
+                setup={setup && !isGenerating && !running ? <AgentSetup setup={setup} /> : null}
                 nodes={nodes}
                 edges={edges}
                 pendingWorkflow={pendingWorkflow}
                 isGenerating={isGenerating}
                 isMobile={isMobile}
-                onSwitchToCanvas={() => setViewMode("canvas")}
+                onSwitchToCanvas={() => { if (!isGenerating) setViewMode("canvas") }}
                 onRemovePendingStep={(stepId) => handleUpdatePendingWorkflow(removeDraftStep(pendingWorkflow, stepId))}
               />
             )}
@@ -677,7 +714,12 @@ function Editor() {
             >
               <ModeSwitcher
                 mode={viewMode}
-                onModeChange={setViewMode}
+                onModeChange={mode => {
+                  if (isGenerating) return
+                  setDockCollapsed(false)
+                  setMobilePaletteOpen(false)
+                  setViewMode(mode)
+                }}
                 isMobile={isMobile}
               />
             </div>
@@ -687,7 +729,11 @@ function Editor() {
               style={{
                 position: 'absolute',
                 left: '50%',
-                ...(nodes.length === 0 && viewMode === "canvas"
+                ...(reviewing ? {
+                  position: 'relative', left: 'auto', justifySelf: 'center',
+                  width: isMobile ? 'calc(100% - 16px)' : 'min(760px, calc(100% - 24px))',
+                  margin: isMobile ? '8px 0 98px' : '10px 0 20px',
+                } : nodes.length === 0 && viewMode === "canvas"
                   ? {
                     top: '50%',
                     transform: 'translate(-50%, -50%)',
@@ -705,13 +751,15 @@ function Editor() {
               }}
             >
               <AIChatBar
+                blocked={running || (agent && live)}
                 prompt={prompt}
                 setPrompt={setPrompt}
                 isGenerating={isGenerating}
                 onGenerate={handleGenerate}
                 onModify={handleModify}
                 onRegenerate={handleRegenerate}
-                hasNodes={viewMode === "agent" ? true : nodes.length > 0}
+                agent={agent}
+                hasNodes={nodes.length > 0}
                 isMobile={isMobile}
                 model={model}
                 setModel={setModel}
@@ -731,6 +779,7 @@ function Editor() {
           </div>
 
           {!isMobile && viewMode === "canvas" && editingStepId && <StepPanel />}
+          {reviewing && <WorkflowLinks api={API_BASE_URL} mobile={isMobile} />}
 
         </div>
       </div>

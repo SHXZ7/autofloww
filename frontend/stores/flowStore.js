@@ -1,3 +1,6 @@
+import { useCallback } from "react"
+import { useAuthStore } from "./authStore"
+import { bindDraftSession } from "./draftSession"
 // stores/flowStore.js
 import { create } from "zustand"
 import { nanoid } from "nanoid"
@@ -5,7 +8,28 @@ import { nodeType } from "../lib/nodeTypes"
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net'
 
+const emptyEditor = {
+  viewMode: "canvas", prompt: "", pendingWorkflow: null, pendingSummary: "",
+  requirements: null, answer: null, serviceFormValues: {}, draftName: "",
+  lastAction: null, requestText: "", generateError: "", isGenerating: false, running: false,
+}
+
+// Keep editor work alive while Next unmounts the page, including outstanding requests.
+export function useEditorField(key) {
+  const value = useFlowStore(state => state.editor[key])
+  const update = useCallback(next => useFlowStore.setState(({ editor }) => ({
+    editor: {
+      ...editor,
+      ...(key === "pendingWorkflow" && !next ? { serviceFormValues: {} } : {}),
+      ...(key === "requirements" ? { answer: null } : {}),
+      [key]: typeof next === "function" ? next(editor[key]) : next,
+    },
+  })), [key])
+  return [value, update]
+}
+
 export const useFlowStore = create((set, get) => ({
+  editor: emptyEditor,
   nodes: [],
   edges: [],
   model: "openai/gpt-oss-120b",
@@ -19,40 +43,7 @@ export const useFlowStore = create((set, get) => ({
   editingStepId: null,
   // What each step reported in the latest run started from this canvas: { at, results: { [stepId]: output } }
   lastRun: null,
-  availableModels: [
-    {
-      id: "openai/gpt-oss-120b",
-      name: "GPT-OSS 120B (High Capacity)",
-      provider: "Groq",
-      context_window: 131072,
-      context_label: "128k ctx",
-      is_default: true
-    },
-    {
-      id: "openai/gpt-oss-20b",
-      name: "GPT-OSS 20B (Fast)",
-      provider: "Groq",
-      context_window: 131072,
-      context_label: "128k ctx",
-      is_default: false
-    },
-    {
-      id: "qwen/qwen3.8-27b",
-      name: "Qwen 3.8 27B (Multilingual)",
-      provider: "Groq",
-      context_window: 131072,
-      context_label: "128k ctx",
-      is_default: false
-    },
-    {
-      id: "allam-2-7b",
-      name: "Allam 2 7B",
-      provider: "Groq",
-      context_window: 4096,
-      context_label: "4k ctx",
-      is_default: false
-    }
-  ],
+  availableModels: [],
 
   setNodes: (nodes) =>
     set({
@@ -201,7 +192,7 @@ export const useFlowStore = create((set, get) => ({
         nodeData = {
           label: "Create image",
           prompt: "",
-          provider: "openai",
+          provider: "stability",
           size: "1024x1024",
           quality: "standard",
         }
@@ -296,7 +287,7 @@ export const useFlowStore = create((set, get) => ({
   // Save current workflow
   saveWorkflow: async (name) => {
     try {
-      const { nodes, edges } = get()
+      const { nodes, edges, canvasActivityId } = get()
       const token = localStorage.getItem("token")
 
       if (!token) {
@@ -310,6 +301,7 @@ export const useFlowStore = create((set, get) => ({
           "Authorization": `Bearer ${token}`
         },
         body: JSON.stringify({
+          canvas_activity_id: get().currentWorkflowId ? undefined : get().canvasActivityId,
           name: name || `Workflow_${new Date().toISOString().slice(0, 16)}`,
           nodes,
           edges
@@ -319,7 +311,7 @@ export const useFlowStore = create((set, get) => ({
       const result = await response.json()
 
       if (response.ok && result.workflow_id) {
-        set({ currentWorkflowId: result.workflow_id })
+        if (get().canvasActivityId === canvasActivityId) set({ currentWorkflowId: result.workflow_id })
         await get().loadWorkflows() // Refresh workflow list
         return { success: true, workflowId: result.workflow_id }
       } else {
@@ -437,11 +429,13 @@ export const useFlowStore = create((set, get) => ({
   // Load a specific workflow
   loadWorkflow: async (workflowId) => {
     try {
+      if (workflowId === get().currentWorkflowId) return { success: true }
       const { savedWorkflows } = get()
       const workflow = savedWorkflows.find(w => w._id === workflowId)
 
       if (workflow) {
         set({
+          editor: emptyEditor,
           editingStepId: null,
           lastRun: null,
           gmailCheck: null,
@@ -486,15 +480,7 @@ export const useFlowStore = create((set, get) => ({
         // If the deleted workflow was currently loaded, clear it
         const { currentWorkflowId } = get()
         if (currentWorkflowId === workflowId) {
-          set({
-            nodes: [],
-            edges: [],
-            currentWorkflowId: null,
-            activeWorkflowKey: null,
-            lastRun: null,
-            gmailCheck: null,
-            workflowStatus: 'idle',
-          })
+          get().newWorkflow()
         }
 
         // Refresh workflow list
@@ -509,8 +495,9 @@ export const useFlowStore = create((set, get) => ({
   },
 
   // Create new workflow
-  newWorkflow: () => {
+  newWorkflow: ({ viewMode = "canvas" } = {}) => {
     set({
+      editor: { ...emptyEditor, viewMode },
       editingStepId: null,
       lastRun: null,
       gmailCheck: null,
@@ -537,6 +524,7 @@ export const useFlowStore = create((set, get) => ({
       animated: false,
     }))
     set({
+      editor: emptyEditor,
       nodes: positioned, edges: styledEdges, currentWorkflowId: null, editingStepId: null, lastRun: null,
       gmailCheck: null, activeWorkflowKey: null, canvasActivityId: nanoid(), workflowStatus: 'idle',
     })
@@ -544,7 +532,11 @@ export const useFlowStore = create((set, get) => ({
 
   fetchAvailableModels: async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/models`)
+      const token = localStorage.getItem("token")
+      const res = await fetch(API_BASE_URL + (token ? "/api/user/models" : "/api/models"), {
+        headers: token ? { Authorization: "Bearer " + token } : {},
+        cache: "no-store",
+      })
       if (res.ok) {
         const data = await res.json()
         const models = data.models || []
@@ -561,5 +553,8 @@ export const useFlowStore = create((set, get) => ({
     } catch (err) {
       console.warn("Notice fetching live models:", err)
     }
+    set({ availableModels: [], model: "openai/gpt-oss-120b" })
   },
 }))
+
+if (typeof window !== "undefined") bindDraftSession(useFlowStore, useAuthStore)

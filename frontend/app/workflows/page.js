@@ -18,6 +18,7 @@ import { Empty, Loading, SearchBox, Segmented, Toolbar } from "../../components/
 import { Pill, primary, secondary, surface } from "../../components/shell/ui"
 import { serverDate, shortDate } from "../../lib/dates"
 import { stepWarnings } from "../../lib/nodeTypes"
+import { hasUnfinishedInput, signature } from "../../components/editor/workflowState"
 import { useFlowStore } from "../../stores/flowStore"
 
 const FILTERS = ["All", "Active", "Idle"]
@@ -36,6 +37,7 @@ export default function WorkflowsPage() {
 function Workflows() {
   const router = useRouter()
   const notify = useNotify()
+  const { editor, nodes, edges, currentWorkflowId } = useFlowStore()
   const savedWorkflows = useFlowStore((state) => state.savedWorkflows)
   const loadWorkflows = useFlowStore((state) => state.loadWorkflows)
   const loadWorkflow = useFlowStore((state) => state.loadWorkflow)
@@ -44,6 +46,7 @@ function Workflows() {
   const [load, setLoad] = useState("loading") // "loading" | "ready" | "error"
   const [filter, setFilter] = useState("All")
   const [query, setQuery] = useState("")
+  const [replaceDraft, setReplaceDraft] = useState(null)
   const [removing, setRemoving] = useState(null)
 
   const refresh = useCallback(
@@ -52,13 +55,22 @@ function Workflows() {
   )
   useEffect(() => { refresh() }, [refresh])
 
-  const open = async (id) => {
+  const open = async (id, confirmed = false) => {
+    if (!confirmed && hasDraft && currentWorkflowId !== id) {
+      setReplaceDraft(() => () => open(id, true))
+      return
+    }
     const result = await loadWorkflow(id)
     if (result.success) router.push("/")
     else notify(result.error || "Could not open the workflow", "error")
   }
 
   const create = () => {
+    if (hasDraft) setReplaceDraft(() => startNew)
+    else startNew()
+  }
+
+  const startNew = () => {
     newWorkflow()
     router.push("/")
   }
@@ -72,6 +84,9 @@ function Workflows() {
 
   const workflows = [...(savedWorkflows || [])].sort((a, b) => (changedAt(b) || 0) - (changedAt(a) || 0))
   const ready = load === "ready"
+  const current = workflows.find(w => w._id === currentWorkflowId)
+  const hasDraft = hasUnfinishedInput(editor) ||
+    (current ? signature(nodes, edges) !== signature(current.nodes, current.edges) : nodes.length > 0)
   const active = workflows.filter(isActive).length
   const steps = workflows.reduce((total, workflow) => total + (workflow.nodes?.length || 0), 0)
   const latest = ready ? workflows[0] : null
@@ -91,6 +106,13 @@ function Workflows() {
           New workflow
         </button>
       </PageHeader>
+
+      {hasDraft && (
+        <Link href="/" className={`${secondary} mb-4 flex max-w-full items-center gap-2`}>
+          <span className="truncate">Resume draft · {current?.name || editor.draftName || "Untitled workflow"}</span>
+          <ArrowRightIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+        </Link>
+      )}
 
       <Hero
         label="Workflow overview"
@@ -172,6 +194,15 @@ function Workflows() {
         </>
       )}
 
+      {replaceDraft && (
+        <ConfirmDialog
+          title="Discard unsaved changes?"
+          text="Switching workflows will replace the draft in this tab."
+          action="Discard changes"
+          onConfirm={() => { setReplaceDraft(null); return replaceDraft() }}
+          onClose={() => setReplaceDraft(null)}
+        />
+      )}
       {removing && (
         <ConfirmDialog
           title={`Delete "${removing.name || "Unnamed workflow"}"?`}

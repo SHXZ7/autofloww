@@ -33,10 +33,10 @@ export default function FinalCta({ onStart, onLogin }) {
       <Reveal className="relative max-w-3xl">
         <p className="mb-5 font-mono text-xs font-bold uppercase tracking-[0.22em] text-[#EB5E3D]">Next-gen automation</p>
         <h2 className="text-4xl font-bold leading-[1.02] tracking-[-0.04em] text-[#F6F1EA] [text-shadow:0_4px_40px_rgba(0,0,0,0.6)] sm:text-7xl">
-          Ready to build your first workflow?
+          {onLogin ? "Ready to build your first workflow?" : "Ready to keep building?"}
         </h2>
         <p className="mx-auto mt-6 max-w-xl text-base leading-relaxed text-[#E3D9D0] sm:text-lg">
-          Join developers, creators, and teams automating their systems with modern AI nodes.
+          {onLogin ? "Join developers, creators, and teams automating their systems with modern AI nodes." : "Return to your workspace to edit workflows and check recent runs."}
         </p>
         <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
           <button
@@ -44,18 +44,20 @@ export default function FinalCta({ onStart, onLogin }) {
             onClick={onStart}
             className="inline-flex items-center gap-2 rounded-full bg-[#EB5E3D] px-8 py-4 text-base font-semibold text-white shadow-[0_10px_45px_rgba(235,94,61,0.45)] transition-all hover:scale-[1.03] hover:bg-[#D94F2F] active:scale-[0.98]"
           >
-            Start Building Now
+            {onLogin ? "Start Building Now" : "My Workspace"}
             <ArrowRightIcon className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            onClick={onLogin}
-            className="rounded-full border border-white/25 bg-white/10 px-7 py-4 text-base font-semibold text-[#F6F1EA] backdrop-blur-md transition-colors hover:bg-white/20"
-          >
-            Log In to Workspace
-          </button>
+          {onLogin && (
+            <button
+              type="button"
+              onClick={onLogin}
+              className="rounded-full border border-white/25 bg-white/10 px-7 py-4 text-base font-semibold text-[#F6F1EA] backdrop-blur-md transition-colors hover:bg-white/20"
+            >
+              Log In to Workspace
+            </button>
+          )}
         </div>
-        <p className="mt-5 text-xs text-[#A8998E]">Free plan · No credit card required</p>
+        {onLogin && <p className="mt-5 text-xs text-[#A8998E]">Free plan · No credit card required</p>}
       </Reveal>
     </section>
   )

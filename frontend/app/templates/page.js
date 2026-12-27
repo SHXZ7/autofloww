@@ -8,7 +8,10 @@ import Hero, { HeroText } from "../../components/shell/Hero"
 import FlowPreview from "../../components/shell/FlowPreview"
 import { Empty, SearchBox, Segmented, Toolbar } from "../../components/shell/Toolbar"
 import { primary, secondary, surface } from "../../components/shell/ui"
-import { nodeType, stepWarnings } from "../../lib/nodeTypes"
+import ConfirmDialog from "../../components/shell/ConfirmDialog"
+import { useFlowStore } from "../../stores/flowStore"
+import { hasUnfinishedInput, signature } from "../../components/editor/workflowState"
+import { nodeType, stepWarnings, STEP_GROUPS } from "../../lib/nodeTypes"
 import { TEMPLATES } from "../../lib/templates"
 
 const CATEGORIES = ["All", ...new Set(TEMPLATES.map((template) => template.category))]
@@ -35,27 +38,43 @@ function Templates() {
   const [category, setCategory] = useState("All")
   const [level, setLevel] = useState("Any level")
   const [query, setQuery] = useState("")
+  const [step, setStep] = useState("")
+  const [replacement, setReplacement] = useState(null)
 
   const search = query.trim().toLowerCase()
   const shown = TEMPLATES.filter(
     (template) =>
       (category === "All" || template.category === category) &&
       (level === "Any level" || template.level === level) &&
-      [template.title, template.desc, template.useCase, ...template.tags].join(" ").toLowerCase().includes(search),
+      (!step || template.nodes.some(node => nodeType(node.type).label === step)) &&
+      [template.title, template.desc, template.useCase, ...template.tags,
+        ...template.nodes.flatMap(node => [nodeType(node.type).label, node.data.label, node.data.provider, node.data.model]),
+      ].join(" ").toLowerCase().includes(search),
   )
 
-  // The editor picks the template up from here when it opens
-  const use = (template) => {
-    try {
-      localStorage.setItem("af_pending_template", JSON.stringify({ nodes: template.nodes, edges: template.edges }))
-    } catch { /* storage unavailable: the editor opens empty */ }
+  const openTemplate = (template) => {
+    const { loadTemplate } = useFlowStore.getState()
+    loadTemplate(template.nodes, template.edges)
+    setReplacement(null)
     router.push("/")
+  }
+
+  const chooseTemplate = (template) => {
+    const { editor, nodes, edges, savedWorkflows, currentWorkflowId } = useFlowStore.getState()
+    const saved = savedWorkflows.find(item => item._id === currentWorkflowId)
+    const changed = saved ? signature(nodes, edges) !== signature(saved.nodes, saved.edges) : nodes.length > 0
+    if (changed || hasUnfinishedInput(editor) || editor.running || useFlowStore.getState().workflowStatus === "active") {
+      setReplacement(template)
+    } else {
+      openTemplate(template)
+    }
   }
 
   const clear = () => {
     setCategory("All")
     setLevel("Any level")
     setQuery("")
+    setStep("")
   }
 
   return (
@@ -65,7 +84,7 @@ function Templates() {
       <Hero label="Featured template">
         <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
           <HeroText title={FEATURED.title} text={FEATURED.desc}>
-            <button type="button" onClick={() => use(FEATURED)} className={primary}>
+            <button type="button" onClick={() => chooseTemplate(FEATURED)} className={primary}>
               Use this template
               <ArrowRightIcon aria-hidden="true" className="h-4 w-4" />
             </button>
@@ -95,6 +114,19 @@ function Templates() {
       </Toolbar>
       <div className="-mt-2.5 mb-5 flex flex-wrap items-center justify-between gap-3">
         <Segmented label="Level" options={LEVELS} value={level} onChange={setLevel} />
+        <select
+          aria-label="Filter by step"
+          className="max-w-full cursor-pointer rounded-xl border border-[#E5DCD0] bg-white px-3 py-2 text-sm font-semibold text-[#5F5047] focus:outline-[#EB5E3D]"
+          value={step}
+          onChange={event => setStep(event.target.value)}
+        >
+          <option value="">All steps</option>
+          {STEP_GROUPS.map(group => (
+            <optgroup key={group.title} label={group.title}>
+              {group.steps.map(([type]) => <option key={type} value={nodeType(type).label}>{nodeType(type).label}</option>)}
+            </optgroup>
+          ))}
+        </select>
         <p role="status" className="text-xs font-semibold text-[#736357]">
           {shown.length} {shown.length === 1 ? "template" : "templates"}
         </p>
@@ -103,13 +135,22 @@ function Templates() {
       {shown.length > 0 ? (
         <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {shown.map((template) => (
-            <TemplateCard key={template.id} template={template} onUse={() => use(template)} />
+            <TemplateCard key={template.id} template={template} onUse={() => chooseTemplate(template)} />
           ))}
         </ul>
       ) : (
         <Empty icon={MagnifyingGlassIcon} title="No template matches that" text="Try another word, or clear the filters.">
           <button type="button" onClick={clear} className={secondary}>Clear filters</button>
         </Empty>
+      )}
+      {replacement && (
+        <ConfirmDialog
+          title="Replace the current workflow?"
+          text={`Opening "${replacement.title}" clears unsaved edits in this tab. It won't stop an active workflow.`}
+          action="Replace workflow"
+          onConfirm={() => openTemplate(replacement)}
+          onClose={() => setReplacement(null)}
+        />
       )}
     </PageBody>
   )
@@ -144,7 +185,7 @@ function TemplateCard({ template, onUse }) {
         ))}
         <div className="mt-auto flex items-center justify-between gap-3 pt-4">
           <span className="text-xs font-semibold text-[#8A7C72]">
-            {template.nodes.length} steps · {template.category}
+            {template.nodes.length} {template.nodes.length === 1 ? "step" : "steps"} · {template.category}
           </span>
           <button
             type="button"

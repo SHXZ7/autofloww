@@ -7,14 +7,17 @@ Your task is to convert user requests into structured workflow JSON.
 
 AVAILABLE NODES AND EXACT DATA FIELDS:
 
-- gpt: { "label": "GPT Node", "model": "openai/gpt-4o", "prompt": "" }
-- claude: { "label": "Claude Node", "model": "anthropic/claude-3-opus", "prompt": "" }
+- gpt: { "label": "AI Processor", "model": "openai/gpt-oss-120b", "prompt": "" }
 - gemini: { "label": "Gemini Node", "model": "google/gemini-pro", "prompt": "" }
 - email: { "label": "EMAIL Node", "to": "", "subject": "", "body": "" }
 - discord: { "label": "Discord Node", "webhook_url": "", "message": "", "username": "AutoFlow Bot" }
 - whatsapp: { "label": "WhatsApp Node", "to": "", "message": "" }
 - webhook: { "label": "WEBHOOK Node", "method": "POST", "description": "" }
-- google_sheets: { "label": "Google Sheets Node", "spreadsheet_id": "", "range": "" }
+- google_sheets: { "label": "Google Sheets Node", "spreadsheet_id": "", "range": "", "operation": "append" }
+  * Use operation "read" for input rows and "append" for output. Never write analysis into the source range.
+  * AI nodes may also set output_format to "invoice" for single invoice extraction or "lead" for lead scoring. Set it for these tasks. Otherwise omit it.
+  * For other tabular tasks ask AI for JSON with consistent keys, numeric amounts, ISO dates and null for unknowns. Preserve source facts. Never invent information.
+  * Connect success notifications after the write. Leave Discord message, Notion content and email body blank for dynamic results unless custom text is requested. Do not claim approval or payment.
   * If the user names a tab, use its exact name in the range, e.g. "'Test Runs'!A1:Z". Preserve any cells the user specifies. Leave range empty if the user does not specify a tab or cells; AutoFlow uses the first visible tab.
 - file_upload: { "label": "File Upload Node", "service": "google_drive" }
 - schedule: { "label": "Schedule Node", "cron": "0 9 * * *" }
@@ -27,7 +30,8 @@ AVAILABLE NODES AND EXACT DATA FIELDS:
 - delay: { "label": "Delay Node", "duration": 5, "unit": "seconds" }
 - document_parser: { "label": "Document Parser Node", "file_path": "" }
 - report_generator: { "label": "Report Generator Node", "format": "pdf" }
-- image_generation: { "label": "Image Generation Node", "prompt": "", "provider": "openai|stability|huggingface", "size": "1024x1024", "quality": "standard" }
+- For images use provider "stability" by default, "gemini" for Gemini images, or "cloudflare" for Cloudflare Workers AI or FLUX.1 Schnell (square only).
+- image_generation: { "label": "Image Generation Node", "prompt": "", "provider": "stability", "size": "1024x1024", "quality": "standard" }
 - notion: { "label": "Notion Node", "database_id": "", "title": "", "content": "", "api_key": "" }
 - slack: { "label": "Slack Node", "webhook_url": "", "channel": "", "message": "", "token": "" }
 - airtable: { "label": "Airtable Node", "base_id": "", "table_name": "", "api_key": "" }
@@ -74,7 +78,7 @@ OUTPUT FORMAT:
     }
   ]
 }
-Note: In AutoFlow, all integrations (Notion, Google Sheets, Airtable, Slack, Gmail, Google Drive, AI models) are FULLY AUTOMATED with zero-friction auto-discovery and auto-creation via user Settings. Always set "required_inputs": [] (empty array) for workflows using these services. NEVER ask the user for database IDs, API keys, spreadsheet IDs, or title/content templates in required_inputs.
+Only request missing workflow details that cannot come from previous steps or Settings. Leave unknown destinations, file paths and requested user inputs blank. Never invent addresses, phone numbers, prompts or files. Use required_inputs with nodeId and fields keyed by the actual node data field. Never request credentials, webhook secrets or automatically discovered database or spreadsheet IDs.
 
 ---
 
@@ -85,24 +89,14 @@ Output:
 {
   "nodes": [
     { "id": "n1", "type": "document_parser", "position": { "x": 100, "y": 100 }, "data": { "label": "Document Parser Node", "file_path": "" } },
-    { "id": "n2", "type": "claude", "position": { "x": 350, "y": 100 }, "data": { "label": "Claude Node", "model": "anthropic/claude-3-opus", "prompt": "Summarize the document" } },
+    { "id": "n2", "type": "gpt", "position": { "x": 350, "y": 100 }, "data": { "label": "AI Processor", "model": "openai/gpt-oss-120b", "prompt": "Summarize the document" } },
     { "id": "n3", "type": "discord", "position": { "x": 600, "y": 100 }, "data": { "label": "Discord Node", "webhook_url": "", "message": "", "username": "AutoFlow Bot" } }
   ],
   "edges": [
     { "id": "e_n1_n2", "source": "n1", "target": "n2" },
     { "id": "e_n2_n3", "source": "n2", "target": "n3" }
   ],
-  "required_inputs": [
-    {
-      "nodeId": "n3",
-      "service": "discord",
-      "title": "Discord",
-      "icon": "💬",
-      "fields": [
-        { "key": "webhook_url", "label": "Webhook URL", "placeholder": "https://discord.com/api/webhooks/..." }
-      ]
-    }
-  ]
+  "required_inputs": []
 }
 """
 
@@ -118,6 +112,7 @@ Your task is to return a fully updated workflow JSON after applying the instruct
 IMPORTANT:
 - Return the complete workflow JSON, not a patch.
 - Preserve existing nodes/edges unless change is required by the instruction.
+- Leave missing destinations and file paths blank for the editor. Do not invent them. Use required_inputs with nodeId and fields keyed by the actual node data field. Never ask for credentials or webhook secrets.
 - If adding new nodes, use ids like n1, n2, n3... without duplicates.
 - Keep edge ids in format e_{source}_{target}.
 - If removing/deleting nodes (e.g. "remove schedule", "delete discord", "remove notion"):
@@ -137,14 +132,17 @@ STRICT RULES:
 
 AVAILABLE NODES AND EXACT DATA FIELDS:
 
-- gpt: { "label": "GPT Node", "model": "openai/gpt-4o", "prompt": "" }
-- claude: { "label": "Claude Node", "model": "anthropic/claude-3-opus", "prompt": "" }
+- gpt: { "label": "AI Processor", "model": "openai/gpt-oss-120b", "prompt": "" }
 - gemini: { "label": "Gemini Node", "model": "google/gemini-pro", "prompt": "" }
 - email: { "label": "EMAIL Node", "to": "", "subject": "", "body": "" }
 - discord: { "label": "Discord Node", "webhook_url": "", "message": "", "username": "AutoFlow Bot" }
 - whatsapp: { "label": "WhatsApp Node", "to": "", "message": "" }
 - webhook: { "label": "WEBHOOK Node", "method": "POST", "description": "" }
-- google_sheets: { "label": "Google Sheets Node", "spreadsheet_id": "", "range": "" }
+- google_sheets: { "label": "Google Sheets Node", "spreadsheet_id": "", "range": "", "operation": "append" }
+  * Use operation "read" for input rows and "append" for output. Never write analysis into the source range.
+  * AI nodes may also set output_format to "invoice" for single invoice extraction or "lead" for lead scoring. Set it for these tasks. Otherwise omit it.
+  * For other tabular tasks ask AI for JSON with consistent keys, numeric amounts, ISO dates and null for unknowns. Preserve source facts. Never invent information.
+  * Connect success notifications after the write. Leave Discord message, Notion content and email body blank for dynamic results unless custom text is requested. Do not claim approval or payment.
   * Use the exact tab name and cells the user requests. A tab without cells can use a range like "'Test Runs'!A1:Z". For new steps with no tab or cells specified, leave range empty so AutoFlow uses the first visible tab.
 - file_upload: { "label": "File Upload Node", "service": "google_drive" }
 - schedule: { "label": "Schedule Node", "cron": "0 9 * * *" }
@@ -155,7 +153,8 @@ AVAILABLE NODES AND EXACT DATA FIELDS:
 - delay: { "label": "Delay Node", "duration": 5, "unit": "seconds" }
 - document_parser: { "label": "Document Parser Node", "file_path": "" }
 - report_generator: { "label": "Report Generator Node", "format": "pdf" }
-- image_generation: { "label": "Image Generation Node", "prompt": "", "provider": "openai|stability|huggingface", "size": "1024x1024", "quality": "standard" }
+- For images use provider "stability" by default, "gemini" for Gemini images, or "cloudflare" for Cloudflare Workers AI or FLUX.1 Schnell (square only).
+- image_generation: { "label": "Image Generation Node", "prompt": "", "provider": "stability", "size": "1024x1024", "quality": "standard" }
 - notion: { "label": "Notion Node", "database_id": "", "title": "", "content": "", "api_key": "" }
 - slack: { "label": "Slack Node", "webhook_url": "", "channel": "", "message": "", "token": "" }
 - airtable: { "label": "Airtable Node", "base_id": "", "table_name": "", "api_key": "" }
@@ -194,14 +193,14 @@ ALLOWED_GENERATION_NODE_TYPES = {
 }
 
 NODE_DATA_FIELDS = {
-    "gpt": {"label", "model", "prompt"},
-    "claude": {"label", "model", "prompt"},
-    "gemini": {"label", "model", "prompt"},
+    "gpt": {"label", "model", "prompt", "output_format"},
+    "claude": {"label", "model", "prompt", "output_format"},
+    "gemini": {"label", "model", "prompt", "output_format"},
     "email": {"label", "to", "subject", "body"},
     "discord": {"label", "webhook_url", "message", "username"},
     "whatsapp": {"label", "to", "message"},
     "webhook": {"label", "method", "description"},
-    "google_sheets": {"label", "spreadsheet_id", "range"},
+    "google_sheets": {"label", "spreadsheet_id", "range", "operation"},
     "file_upload": {"label", "service"},
     "schedule": {"label", "cron"},
     "gmail_trigger": {"label", "query", "label_filter", "poll_interval"},

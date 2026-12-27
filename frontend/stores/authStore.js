@@ -288,7 +288,7 @@ export const useAuthStore = create(
           const data = await response.json()
           
           if (response.ok) {
-            return { success: true, apiKeys: data.apiKeys }
+            return { success: true, apiKeys: data.apiKeys, imageProviders: data.imageProviders }
           } else {
             return { success: false, error: data.detail || data.message || 'Failed to fetch API keys' }
           }

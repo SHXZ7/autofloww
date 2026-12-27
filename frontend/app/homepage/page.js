@@ -1,5 +1,6 @@
 "use client"
 import { useState, useEffect } from "react"
+import "./homepage.css"
 import { useRouter } from "next/navigation"
 import { Bars3Icon, XMarkIcon } from "@heroicons/react/24/outline"
 import dynamic from "next/dynamic"
@@ -39,10 +40,6 @@ export default function Homepage() {
   }, [loading])
 
   useEffect(() => {
-    if (isAuthenticated === true) router.push("/")
-  }, [isAuthenticated, router])
-
-  useEffect(() => {
     const id = setTimeout(() => { if (loading) setShowTimeout(true) }, 3000)
     return () => clearTimeout(id)
   }, [loading])
@@ -53,17 +50,9 @@ export default function Homepage() {
     return () => document.documentElement.classList.remove("no-scrollbar")
   }, [])
 
-  useEffect(() => {
-    const orig = document.body.style.backgroundColor
-    document.body.style.backgroundColor = "#0E0908"
-    return () => {
-      document.body.style.backgroundColor = orig
-    }
-  }, [])
-
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#0E0908]">
+      <div className="af-homepage min-h-screen flex items-center justify-center bg-[#0E0908]">
         <div className="text-center">
           <Logo size={44} inverse textClassName="text-2xl" />
           {showTimeout && (
@@ -78,6 +67,9 @@ export default function Homepage() {
     )
   }
 
+  const startLabel = isAuthenticated ? "My Workspace" : "Get Started"
+  const onStart = () => router.push(isAuthenticated ? "/" : "/auth/signup")
+  const onLogin = isAuthenticated ? null : () => router.push("/auth/login")
   const navLinks = [
     { label: "Home", href: "#", active: true },
     { label: "Playground", href: "#playground" },
@@ -88,7 +80,7 @@ export default function Homepage() {
   return (
     <div
       // overflow-x-clip, not hidden: "hidden" would stop the scroll story from pinning
-      className="min-h-screen bg-[#0E0908] text-[#F6F1EA] font-sans selection:bg-[#EB5E3D]/40 selection:text-white overflow-x-clip"
+      className="af-homepage min-h-screen bg-[#0E0908] text-[#F6F1EA] font-sans selection:bg-[#EB5E3D]/40 selection:text-white overflow-x-clip"
     >
       
       {/* ── Top Navigation Bar ── */}
@@ -127,20 +119,20 @@ export default function Homepage() {
 
             {/* Request / Start CTA Button */}
             <button
-              onClick={() => router.push("/auth/signup")}
+              onClick={onStart}
               className="bg-[#EB5E3D] hover:bg-[#D94F2F] text-white text-[15px] font-medium px-6 py-2.5 rounded-full transition-all duration-200 shadow-sm hover:shadow-md hover:scale-[1.02] active:scale-[0.98]"
             >
-              Get Started
+              {startLabel}
             </button>
           </div>
 
           {/* Mobile Hamburger & Quick CTA */}
           <div className="flex md:hidden items-center gap-2">
             <button
-              onClick={() => router.push("/auth/signup")}
+              onClick={onStart}
               className="bg-[#EB5E3D] hover:bg-[#D94F2F] text-white text-xs font-semibold px-3.5 py-2 rounded-full transition-all"
             >
-              Get Started
+              {startLabel}
             </button>
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -174,17 +166,19 @@ export default function Homepage() {
                 </a>
               ))}
               <div className="pt-2 border-t border-white/10 flex gap-2">
+                {onLogin && (
+                  <button
+                    onClick={onLogin}
+                    className="flex-1 py-2.5 text-sm font-medium text-[#F6F1EA] bg-white/10 rounded-xl"
+                  >
+                    Log In
+                  </button>
+                )}
                 <button
-                  onClick={() => router.push("/auth/login")}
-                  className="flex-1 py-2.5 text-sm font-medium text-[#F6F1EA] bg-white/10 rounded-xl"
-                >
-                  Log In
-                </button>
-                <button
-                  onClick={() => router.push("/auth/signup")}
+                  onClick={onStart}
                   className="flex-1 py-2.5 text-sm font-medium text-white bg-[#EB5E3D] rounded-xl"
                 >
-                  Sign Up
+                  {isAuthenticated ? startLabel : "Sign Up"}
                 </button>
               </div>
             </motion.div>
@@ -193,7 +187,7 @@ export default function Homepage() {
       </header>
 
       {/* ── Opening: the workflow video, played by scrolling ── */}
-      <HeroScrollVideo onStart={() => router.push("/auth/signup")} onLogin={() => router.push("/auth/login")} />
+      <HeroScrollVideo onStart={onStart} onLogin={onLogin} />
 
       <CapabilityMarquee />
       <ScrollStatement />
@@ -205,7 +199,7 @@ export default function Homepage() {
       </div>
 
       <UseCaseStack />
-      <FinalCta onStart={() => router.push("/auth/signup")} onLogin={() => router.push("/auth/login")} />
+      <FinalCta onStart={onStart} onLogin={onLogin} />
       <SiteFooter />
     </div>
   )

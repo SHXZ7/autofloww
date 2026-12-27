@@ -1,0 +1,64 @@
+.palette {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #fffdfa;
+  color: #30241e;
+}
+.palette header { padding: 14px 14px 12px; border-bottom: 1px solid #ede6de; }
+.search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid #e5ddd4;
+  background: white;
+  border-radius: 12px;
+  padding: 0 12px;
+  color: #776b61;
+  box-shadow: 0 2px 4px #34231405;
+}
+.search:focus-within { border-color: #db6242; box-shadow: 0 0 0 3px #eb5e3d18; }
+.search input { flex: 1; min-width: 0; height: 38px; font-size: 13px; outline: none; color: #30241e; }
+.search input::placeholder { color: #80756d; }
+.palette p { margin: 9px 2px 0; color: #786b61; font-size: 11px; }
+.list { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #ded5cb transparent; padding: 6px 9px 22px; }
+.list section + section { margin-top: 8px; border-top: 1px solid #efe9e2; padding-top: 4px; }
+.group, .step { display: flex; width: 100%; align-items: center; cursor: pointer; }
+.group {
+  justify-content: space-between;
+  color: #796b60;
+  padding: 9px 9px 7px;
+  font: 650 10px/1.4 var(--font-ui);
+  letter-spacing: .095em;
+  text-transform: uppercase;
+}
+.group:disabled { cursor: default; }
+.group:enabled:hover { color: #b53b20; }
+.group[aria-expanded=false] svg { transform: rotate(-90deg); }
+.step { position: relative; border-radius: 13px; padding: 7px 8px; gap: 10px; text-align: left; }
+.icon {
+  flex: 0 0 35px;
+  height: 35px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--step-color) 12%, white);
+  color: var(--step-color);
+}
+.copy { min-width: 0; }
+.copy strong { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; line-height: 18px; padding-right: 15px; }
+.copy small { display: block; font-size: 11px; line-height: 15px; color: #74685f; margin-top: 1px; }
+.plus { position: absolute; top: 9px; right: 8px; color: #b0391e; opacity: 0; }
+.step:is(:hover,:focus-visible) { background: #f6f0ea; }
+.step:is(:hover,:focus-visible) .icon { color: white; background: var(--step-color); }
+.step:is(:hover,:focus-visible) .plus { opacity: 1; }
+.step:active { cursor: grabbing; background: #ffe8dc; }
+.palette button:focus-visible { outline: 2px solid #c74323; outline-offset: -2px; }
+@media (max-width: 900px) {
+  .search input { font-size: 16px; }
+  .plus { opacity: 1; }
+  .group { min-height: 40px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .step, .icon, .plus, .group svg { transition: background-color .15s, color .15s, opacity .15s, transform .15s; }
+}

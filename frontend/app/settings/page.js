@@ -3,6 +3,8 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { motion, useReducedMotion } from 'framer-motion'
 import {
+  MicrophoneIcon,
+  CpuChipIcon,
   BellIcon,
   CreditCardIcon,
   KeyIcon,
@@ -12,10 +14,12 @@ import {
 } from '@heroicons/react/24/outline'
 import { useAuthStore } from '../../stores/authStore'
 import AppShell, { PAGE_WIDTH, PageHeader, useNotify } from '../../components/shell/AppShell'
+import ModelSettings from "../../components/settings/ModelSettings"
 import ProfileSection from '../../components/settings/ProfileSection'
 import SecuritySection from '../../components/settings/SecuritySection'
 import ApiKeysSection from '../../components/settings/ApiKeysSection'
 import NotificationsSection from '../../components/settings/NotificationsSection'
+import { VoiceSettings } from '../../components/VoiceInput'
 import PlanSection from '../../components/settings/PlanSection'
 import SettingsBanner from '../../components/settings/SettingsBanner'
 import { useApiKeys } from '../../components/settings/useApiKeys'
@@ -24,6 +28,8 @@ const TABS = [
   { id: 'profile', label: 'Profile', icon: UserCircleIcon, Section: ProfileSection },
   { id: 'security', label: 'Security', icon: ShieldCheckIcon, Section: SecuritySection },
   { id: 'api', label: 'API keys', icon: KeyIcon, Section: ApiKeysSection },
+  { id: 'models', label: 'AI models', icon: CpuChipIcon, Section: ModelSettings },
+  { id: 'voice', label: 'Voice', icon: MicrophoneIcon, Section: VoiceSettings },
   { id: 'notifications', label: 'Notifications', icon: BellIcon, Section: NotificationsSection },
   { id: 'plan', label: 'Plan', icon: CreditCardIcon, Section: PlanSection },
 ]

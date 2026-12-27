@@ -12,9 +12,10 @@ import {
   AdjustmentsHorizontalIcon,
   ChevronRightIcon,
 } from "@heroicons/react/24/outline"
-import { useFlowStore } from "../stores/flowStore"
+import { useEditorField, useFlowStore } from "../stores/flowStore"
 import { nodeType } from "../lib/nodeTypes"
 import { removeDraftStep, stepName } from "../lib/draft"
+import VoiceInput from "./VoiceInput"
 
 const WORKFLOW_PRESETS = [
   {
@@ -109,6 +110,8 @@ function detectRequiredConfigs(workflow) {
 }
 
 export default function AIChatBar({
+  agent = false,
+  blocked = false,
   prompt,
   setPrompt,
   isGenerating,
@@ -134,7 +137,7 @@ export default function AIChatBar({
   const [presetsDropdownOpen, setPresetsDropdownOpen] = useState(false)
   const [contextMenuOpen, setContextMenuOpen] = useState(false)
   const [wandPulsing, setWandPulsing] = useState(false)
-  const [serviceFormValues, setServiceFormValues] = useState({})
+  const [serviceFormValues, setServiceFormValues] = useEditorField("serviceFormValues")
   const [isRefreshingModels, setIsRefreshingModels] = useState(false)
 
   const storeAvailableModels = useFlowStore((s) => s.availableModels)
@@ -186,7 +189,7 @@ export default function AIChatBar({
         return nextValues
       })
     }
-  }, [pendingWorkflow, requiredConfigs])
+  }, [pendingWorkflow, requiredConfigs, setServiceFormValues])
 
   // Close dropdowns when clicking outside
   useEffect(() => {
@@ -205,21 +208,14 @@ export default function AIChatBar({
   useEffect(() => {
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto"
-      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`
+      textareaRef.current.style.height = agent && hasNodes && !prompt ? "26px" : `${Math.min(textareaRef.current.scrollHeight, 180)}px`
     }
-  }, [prompt])
-
-  const handleUseExample = () => {
-    setPrompt(activeExample)
-    if (textareaRef.current) {
-      textareaRef.current.focus()
-    }
-  }
+  }, [prompt, agent, hasNodes])
 
   // Unified submit handler: handles modifying pending workflow, modifying canvas, or generating new
   const handleSubmit = () => {
     const text = (prompt || "").trim()
-    if (!text || isGenerating) return
+    if (!text || blocked || isGenerating || !liveModels.length) return
 
     if (pendingWorkflow) {
       if (onModify) {
@@ -242,13 +238,6 @@ export default function AIChatBar({
   }
 
   const handleKeyDown = (e) => {
-    // If prompt is empty and user hits Tab, fill the example
-    if (e.key === "Tab" && !prompt.trim()) {
-      e.preventDefault()
-      handleUseExample()
-      return
-    }
-
     // Submit on Enter without Shift
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault()
@@ -323,24 +312,10 @@ export default function AIChatBar({
   }
 
   // Live available models list
-  const liveModels = Array.isArray(storeAvailableModels) && storeAvailableModels.length > 0
-    ? storeAvailableModels
-    : [
-        { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B (High Capacity)", provider: "Groq", context_label: "128k ctx", is_default: true },
-        { id: "openai/gpt-oss-20b", name: "GPT-OSS 20B (Fast)", provider: "Groq", context_label: "128k ctx", is_default: false },
-        { id: "qwen/qwen3.8-27b", name: "Qwen 3.8 27B (Multilingual)", provider: "Groq", context_label: "128k ctx", is_default: false },
-        { id: "allam-2-7b", name: "Allam 2 7B", provider: "Groq", context_label: "4k ctx", is_default: false },
-      ]
+  const liveModels = storeAvailableModels
+  const currentModelOption = liveModels.find(m => m.id === activeModel) || { name: "Select model" }
 
-  // Find currently selected model
-  const currentModelOption = liveModels.find(m => m.id === activeModel || m.name === activeModel) || {
-    id: activeModel || "openai/gpt-oss-120b",
-    name: activeModel ? activeModel.split("/").pop() : "GPT-OSS 120B",
-    provider: "Groq",
-    context_label: "128k ctx",
-  }
-
-  const isHero = !hasNodes
+  const isHero = !hasNodes && !agent
 
   return (
     <div
@@ -501,6 +476,8 @@ export default function AIChatBar({
             <div className="px-4 sm:px-5 pt-3.5 pb-2 relative">
               <textarea
                 ref={textareaRef}
+                disabled={blocked}
+                aria-label="Workflow instructions"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={handleKeyDown}
@@ -509,12 +486,14 @@ export default function AIChatBar({
                     ? "Updating workflow pipeline..."
                     : pendingWorkflow
                     ? "Modify this pipeline (e.g. 'remove the schedule', 'send to Slack instead')..."
+                    : blocked ? "Stop the active workflow before editing."
+                    : agent ? (hasNodes ? "What should I change?" : "Describe what you want to automate…")
                     : activeExample
                 }
                 rows={isHero ? 2 : 1}
                 className="w-full bg-transparent text-[14px] sm:text-[15px] text-[#18181B] placeholder-[#94A3B8] placeholder:font-normal font-normal outline-none resize-none leading-relaxed tracking-normal pr-3 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
                 style={{
-                  minHeight: isHero ? "64px" : "44px",
+                  minHeight: isHero ? "64px" : agent && hasNodes ? "26px" : "44px",
                   maxHeight: "180px",
                 }}
               />
@@ -588,7 +567,7 @@ export default function AIChatBar({
                     className="h-7 px-2.5 rounded-full hover:bg-[#F1F5F9] text-xs font-semibold text-[#475569] hover:text-[#0F172A] flex items-center gap-1.5 transition-colors cursor-pointer border border-transparent hover:border-[#E2E8F0]"
                     title={`Current Model: ${currentModelOption.name || currentModelOption.id}`}
                   >
-                    <span className="truncate max-w-[130px]">{currentModelOption.name || currentModelOption.id}</span>
+                    <span className="truncate max-w-[62px] sm:max-w-[130px]">{currentModelOption.name || currentModelOption.id}</span>
                     <ChevronDownIcon className="w-3 h-3 text-[#94A3B8] shrink-0" />
                   </button>
 
@@ -597,6 +576,8 @@ export default function AIChatBar({
                     <div className="absolute left-0 bottom-9 w-64 bg-white rounded-2xl border border-[#E2E8F0] shadow-xl p-1.5 z-50 text-left animate-fadeIn">
                       <div className="text-[11px] font-bold text-[#94A3B8] uppercase px-2 py-1.5 tracking-wider">
                         Select AI Model
+                        <button type="button" className="float-right text-[#B43A20]" disabled={isRefreshingModels} onClick={handleRefreshModels}>Refresh</button>
+                        {!liveModels.length && <p className="mt-3 normal-case">No models loaded. Check API keys or refresh.</p>}
                       </div>
 
                       {/* Live Models List without scrollbar */}
@@ -688,21 +669,10 @@ export default function AIChatBar({
 
               </div>
 
-              {/* Right Actions: "Tab to use this example", Wand, Submit Button */}
+              {/* Voice, enhance and submit */}
               <div className="flex items-center gap-2 sm:gap-2.5">
 
-                {/* Helper / Tab Prompt Hint */}
-                {!prompt && (
-                  <button
-                    type="button"
-                    onClick={handleUseExample}
-                    className="hidden sm:inline-block text-[12px] sm:text-xs text-[#94A3B8] hover:text-[#64748B] transition-colors cursor-pointer select-none font-medium"
-                  >
-                    Tab to use this example
-                  </button>
-                )}
-
-                {/* Magic Wand Button */}
+                <VoiceInput input={textareaRef} setPrompt={setPrompt} disabled={isGenerating} />
                 <button
                   type="button"
                   onClick={handleEnhancePrompt}
@@ -726,7 +696,7 @@ export default function AIChatBar({
                 <button
                   type="button"
                   onClick={handleSubmit}
-                  disabled={!prompt.trim() || isGenerating}
+                  disabled={blocked || !prompt.trim() || isGenerating || !liveModels.length}
                   title={
                     pendingWorkflow
                       ? "Update current pipeline (Enter)"
@@ -753,6 +723,12 @@ export default function AIChatBar({
 
           </div>
 
+          {agent && !liveModels.length && (
+            <p role="status" className="mt-2 text-center text-xs text-[#7a4737]">
+              No AI model loaded. <a href="/settings?tab=api" target="_blank" rel="noopener noreferrer" className="underline">Check API keys</a>
+              {" or "}<button type="button" onClick={handleRefreshModels} className="underline">refresh models</button>.
+            </p>
+          )}
           {/* Error Message */}
           {generateError && (
             <div className="mt-2 text-center text-xs text-[#EF4444] font-medium animate-fadeIn">

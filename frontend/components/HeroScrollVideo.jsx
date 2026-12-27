@@ -71,7 +71,7 @@ function useMediaQuery(query) {
  *
  * Stream compressed frames in one request, decoding only near the current view.
  */
-function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
+function useScrubbedFrames(trackRef, canvasRef, set) {
   const [scene, setScene] = useState("start")
 
   useEffect(() => {
@@ -212,7 +212,6 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
         context.drawImage(image, Math.round((width - w) / 2), Math.round((height - h) * FOCUS_Y), w, h)
         canvas.dataset.frame = String(index)
       }
-      if (barRef.current) barRef.current.style.transform = `scaleX(${current})`
       setScene(sceneAt(current))
     }
     window.addEventListener("scroll", wake, { passive: true })
@@ -239,7 +238,7 @@ function useScrubbedFrames(trackRef, canvasRef, barRef, set) {
       cancelAnimationFrame(animation)
       decoded.forEach((bitmap) => bitmap.close())
     }
-  }, [trackRef, canvasRef, barRef, set])
+  }, [trackRef, canvasRef, set])
 
   return scene
 }
@@ -273,13 +272,15 @@ function Buttons({ primary, onStart, onLogin }) {
         {primary}
         <ArrowRightIcon className="w-4 h-4" />
       </button>
-      <button
-        type="button"
-        onClick={onLogin}
-        className="rounded-full border border-white/25 bg-white/10 px-6 py-3.5 text-[15px] font-semibold text-[#F6F1EA] transition-colors hover:bg-white/20"
-      >
-        Log In
-      </button>
+      {onLogin && (
+        <button
+          type="button"
+          onClick={onLogin}
+          className="rounded-full border border-white/25 bg-white/10 px-6 py-3.5 text-[15px] font-semibold text-[#F6F1EA] transition-colors hover:bg-white/20"
+        >
+          Log In
+        </button>
+      )}
     </div>
   )
 }
@@ -304,20 +305,12 @@ function ScrollingHero({ onStart, onLogin }) {
   const portrait = useMediaQuery("(max-aspect-ratio: 23/20)")
   const trackRef = useRef(null)
   const canvasRef = useRef(null)
-  const barRef = useRef(null)
   const set = portrait ? "mobile" : "desktop"
-  const scene = useScrubbedFrames(trackRef, canvasRef, barRef, set)
+  const scene = useScrubbedFrames(trackRef, canvasRef, set)
 
   const intro = scene === "start" || scene === "intro"
   const outro = scene === "outro"
   const middle = !intro && !outro
-
-  const skip = () => {
-    const track = trackRef.current
-    if (!track) return
-    const top = track.getBoundingClientRect().bottom + window.scrollY
-    window.scrollTo({ top, behavior: "smooth" })
-  }
 
   return (
     <div ref={trackRef} id="hero" className="relative bg-[#0E0908]" style={{ height: `${TRACK_VH}vh` }}>
@@ -379,7 +372,7 @@ function ScrollingHero({ onStart, onLogin }) {
           <p className="mx-auto mb-7 mt-4 max-w-lg text-base leading-relaxed text-[#F6F1EA]/85 sm:text-lg">
             One request became a working automation. Now build yours.
           </p>
-          <Buttons primary="Build your first workflow" onStart={onStart} onLogin={onLogin} />
+          <Buttons primary={onLogin ? "Build your first workflow" : "My Workspace"} onStart={onStart} onLogin={onLogin} />
         </Layer>
 
         <div
@@ -399,19 +392,6 @@ function ScrollingHero({ onStart, onLogin }) {
         >
           Example run with sample data
         </p>
-        <button
-          type="button"
-          onClick={skip}
-          className={`absolute bottom-3.5 right-4 rounded-full border border-white/20 bg-black/55 px-4 py-2 text-xs font-semibold text-[#F6F1EA]/85 transition-opacity duration-500 hover:bg-white/15 sm:right-8 ${
-            middle ? "opacity-100" : "pointer-events-none opacity-0"
-          }`}
-          tabIndex={middle ? 0 : -1}
-        >
-          Skip intro
-        </button>
-        <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-[3px] bg-white/10">
-          <div ref={barRef} className="h-full origin-left bg-[#EB5E3D]" style={{ transform: "scaleX(0)" }} />
-        </div>
       </div>
     </div>
   )

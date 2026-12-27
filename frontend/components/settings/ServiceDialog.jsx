@@ -13,6 +13,29 @@ export default function ServiceDialog({ service, isSaved, onSave, onClose }) {
   const [values, setValues] = useState({})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
+  const [checking, setChecking] = useState(false)
+  const [connected, setConnected] = useState(false)
+  const testConnection = async () => {
+    setChecking(true)
+    setConnected(false)
+    setError("")
+    try {
+      const base = process.env.NEXT_PUBLIC_API_URL || "https://autoflow-f6hga9djg0a5b4fj.uaenorth-01.azurewebsites.net"
+      const response = await fetch(base + "/api/user/cloudflare/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + localStorage.getItem("token") },
+        body: JSON.stringify(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.trim()]))),
+        signal: AbortSignal.timeout(20000),
+      })
+      const result = await response.json()
+      if (response.ok && result.connected) setConnected(true)
+      else setError(typeof result.detail === "string" ? result.detail : "Could not verify Cloudflare access.")
+    } catch {
+      setError("Connection check failed. Please try again.")
+    } finally {
+      setChecking(false)
+    }
+  }
   const typed = Object.values(values).some((value) => value.trim())
 
   // A modal <dialog> traps focus and gives it back to the card when it closes. It has to be
@@ -67,16 +90,29 @@ export default function ServiceDialog({ service, isSaved, onSave, onClose }) {
               value={values[field.key] || ""}
               onChange={(event) => {
                 const { value } = event.target
+                setConnected(false)
+                setError("")
                 setValues((previous) => ({ ...previous, [field.key]: value }))
               }}
               placeholder={isSaved(field.key) ? "Saved. Type to replace it." : field.placeholder}
               // Stops the browser filling the sign-in password into a key field
+              disabled={checking}
               autoComplete="new-password"
               spellCheck={false}
               hint={field.help && <FieldNote>{field.help}</FieldNote>}
             />
           ))}
 
+          {service.id === "cloudflare" && (
+            <div className="space-y-2 text-sm">
+              <button type="button" className={secondary} disabled={checking || saving} onClick={testConnection}>
+                {checking ? "Checking…" : "Test connection"}
+              </button>
+              <p role="status" className={connected ? "text-[#1F7A69]" : "text-[#736357]"}>
+                {connected ? "Workers AI model list accessible." : "Leave both fields blank to test the saved or server connection."}
+              </p>
+            </div>
+          )}
           {service.link && (
             <a
               href={service.link[1]}
@@ -97,7 +133,7 @@ export default function ServiceDialog({ service, isSaved, onSave, onClose }) {
 
         <footer className="flex justify-end gap-2 border-t border-[#EFE8DF] bg-[#FCFAF7] p-4">
           <button type="button" onClick={onClose} className={secondary}>Cancel</button>
-          <button type="submit" disabled={!typed || saving} className={primary}>
+          <button type="submit" disabled={!typed || saving || checking} className={primary}>
             {saving && <Spinner />}
             {saving ? "Saving…" : "Save"}
           </button>

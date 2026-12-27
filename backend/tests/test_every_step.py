@@ -61,12 +61,13 @@ class EveryStepTests(unittest.IsolatedAsyncioTestCase):
         user = await create_user({"name": "Test Owner", "email": "owner@example.test", "password": "test-password-1"})
         self.user_id = str(user["_id"])
         keys = {
-            "groq": "gsk_test", "openai": "sk-test", "stability": "sk-stability-test",
+            "cloudflare_api_token": "fake-cf-token", "cloudflare_account_id": "a" * 32,
+            "groq": "gsk_test", "gemini": "fake-google-key", "openai": "sk-test", "stability": "sk-stability-test",
             "google_token_json": FAKE_GOOGLE_TOKEN, "gmail_token_json": FAKE_GOOGLE_TOKEN,
             "discord": f"{self.world.local_url}/discord-saved",
             "slack_token": f"{self.world.local_url}/slack-saved",
             "whatsapp_token": "EAAG-test", "whatsapp_phone_number_id": "1234567890",
-            "notion_token": "secret_test", "airtable_token": "pat_test",
+            "linkedin_token": "test-linkedin", "notion_token": "secret_test", "airtable_token": "pat_test",
             "twitter_api_key": "k", "twitter_api_secret": "s", "twitter_access_token": "t", "twitter_access_secret": "ts",
         }
         await update_user(self.user_id, {"api_keys": {name: encrypt_api_key(value) for name, value in keys.items()}})
@@ -167,10 +168,96 @@ class EveryStepTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(results["img"].startswith("Image generated: "))
         self.assertNotIn("OPENAI_API_KEY", os.environ, "a user's key must not be left in the server's environment")
 
+    async def test_stability_credit_failure_skips_drive(self):
+        import httpx
+        response = httpx.Response(429, json={"name": "insufficient_balance", "message": "private billing details"})
+        with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=response)) as post:
+            results = await self.run_flow(
+                [("img", "image_generation", {"prompt": "A logo", "provider": "stability"}),
+                 ("up", "file_upload", {"name": "", "path": ""})], [("img", "up")])
+        self.assertIn("insufficient credits", results["img"])
+        self.assertNotIn("private billing", results["img"])
+        self.assertTrue(results["up"].startswith("Skipped"))
+        post.assert_awaited_once()
+
+    async def test_stability_rate_limit(self):
+        import httpx
+        response = httpx.Response(429, json={"name": "rate_limit_exceeded"})
+        with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=response)):
+            results = await self.run_flow([("img", "image_generation", {"prompt": "A logo"})])
+        self.assertIn("rate limit reached", results["img"])
+
     async def test_image_with_stability(self):
         results = await self.run_flow([("img", "image_generation", {"prompt": "A logo", "provider": "stability", "size": "1024x1024"})])
         self.assertWorked(results)
         self.assertNotIn("STABILITY_API_KEY", os.environ)
+
+    async def test_agent_asks_only_for_workflow_fields(self):
+        draft = {
+            "nodes": [{"id": "n1", "type": "email", "position": {"x": 0, "y": 0}, "data": {"to": ""}}],
+            "edges": [],
+            "required_inputs": [
+                {"node_id": "n1", "fields": [{"key": "to"}, {"key": "api_key"}, {"key": "webhook_url"}]},
+                {"nodeId": "gone", "fields": [{"key": "subject"}]},
+            ],
+        }
+        with patch.object(main, "run_gpt_node", AsyncMock(return_value=json.dumps(draft))):
+            _, inputs = await main._generate_valid_workflow_with_retries("Send an email", "test", 1)
+        self.assertEqual(len(inputs), 1)
+        self.assertEqual(inputs[0]["nodeId"], "n1")
+        self.assertEqual(inputs[0]["fields"], [{"key": "to"}])
+
+    async def test_agent_image_connection_status(self):
+        status = await main.get_user_api_keys(self.user_id)
+        self.assertEqual(status["imageProviders"], {"stability": True, "gemini": True, "cloudflare": True})
+        self.assertNotIn("sk-stability-test", str(status))
+        self.assertNotIn("fake-google-key", str(status))
+        await update_user(self.user_id, {"api_keys": {}})
+        status = await main.get_user_api_keys(self.user_id)
+        self.assertEqual(status["imageProviders"], {"stability": False, "gemini": False, "cloudflare": False})
+
+    async def test_cloudflare_image_and_credentials(self):
+        values = {"cloudflare_account_id": "b" * 32, "cloudflare_api_token": "new-test-token"}
+        saved = await main.update_user_api_keys({"apiKeys": {k: {"key": v} for k, v in values.items()}}, self.user_id)
+        self.assertNotIn("new-test-token", str(saved))
+        self.assertNotIn("new-test-token", str(await main.get_user_api_keys(self.user_id)))
+        self.assertTrue((await main.test_cloudflare_connection({}, self.user_id))["connected"])
+        results = await self.run_flow([("img", "image_generation", {"prompt": "A boat", "provider": "cloudflare"})])
+        self.assertWorked(results)
+        calls = self.world.sent("api.cloudflare.com", "/ai/run/")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("b" * 32 + "/ai/run/@cf/black-forest-labs/flux-1-schnell", calls[0][1])
+        self.assertEqual(calls[0][2], {"prompt": "A boat", "steps": 4})
+
+    async def test_cloudflare_missing_pair_and_quota(self):
+        import httpx
+        response = httpx.Response(429, text="private details")
+        with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=response)) as post:
+            steps = [("img", "image_generation", {"prompt": "A boat", "provider": "cloudflare"})]
+            results = await self.run_flow(steps)
+            self.assertIn("quota", results["img"])
+            self.assertNotIn("private details", str(results))
+            await update_user(self.user_id, {"api_keys": {"cloudflare_api_token": encrypt_api_key("only-token")}})
+            with patch.dict(os.environ, {"ALLOW_SERVER_KEY_FALLBACK": "true", "CLOUDFLARE_ACCOUNT_ID": "c" * 32}):
+                results = await self.run_flow(steps)
+                self.assertIn("account ID", results["img"])
+            post.assert_awaited_once()
+
+    async def test_image_default_is_stability(self):
+        results = await self.run_flow([("img", "image_generation", {"prompt": "A logo"})])
+        self.assertWorked(results)
+        self.assertEqual(len(self.world.sent("api.stability.ai")), 1)
+
+    async def test_image_with_gemini(self):
+        results = await self.run_flow([("img", "image_generation", {
+            "prompt": "A landscape", "provider": "gemini", "size": "1792x1024",
+        })])
+        self.assertWorked(results)
+        self.assertIn("gemini_", results["img"])
+        calls = self.world.sent("generativelanguage.googleapis.com", "gemini-3.1-flash-image:generateContent")
+        config = calls[0][2]["generationConfig"]
+        self.assertEqual(config["responseModalities"], ["IMAGE"])
+        self.assertEqual(config["imageConfig"]["aspectRatio"], "16:9")
 
     async def test_image_then_drive_upload(self):
         results = await self.run_flow(
@@ -282,6 +369,29 @@ class EveryStepTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(str(text).startswith("Error"), f"{step_id}: {text}")
 
 
+    async def test_legacy_node_types_and_gemini_execute(self):
+        steps = [(key, key, {"model": "openai/gpt-oss-120b", "prompt": "Summarize"})
+                 for key in ("claude", "llama", "mistral")]
+        steps += [("gemini", "gemini", {"prompt": "Summarize"}),
+                  ("integration", "integration", {"url": self.world.local_url + "/legacy"})]
+        results = await self.run_flow(steps, [("gemini", "integration")])
+        self.assertWorked(results)
+        self.assertEqual(len(self.world.sent("api.groq.com", "chat/completions")), 3)
+        self.assertEqual(len(self.world.sent("generativelanguage.googleapis.com", "generateContent")), 1)
+        self.assertEqual(self.world.sent("local", "/legacy")[0][2]["payload"], AI_REPLY)
+
+    async def test_schedule_cannot_be_uploaded_instead_of_a_file(self):
+        for path in ("", "missing-autoflow-file.pdf"):
+            result = await self.run_flow(
+                [("schedule", "schedule", {}), ("drive", "file_upload", {"path": path}),
+                 ("alert", "discord", {"message": "Uploaded"})],
+                [("schedule", "drive"), ("drive", "alert")])
+            self.assertTrue(result["drive"].startswith("Error:"), result)
+            self.assertIsInstance(result["alert"], runner.SkipSignal)
+        self.assertFalse(self.world.sent("google-drive", "files.create"))
+        self.assertFalse(self.world.sent("local", "/discord-saved"))
+
+
 class EveryTemplateTests(EveryStepTests):
     """Each template, exactly as the Templates page loads it, with only its blanks filled in."""
 
@@ -294,10 +404,23 @@ class EveryTemplateTests(EveryStepTests):
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write("Invoice 77 from Acme. Total 300 USD. Due 1 Jan.")
                 data["file_path"] = path
+            if raw["type"] == "file_upload" and template["id"] == 8:
+                with tempfile.NamedTemporaryFile("wb", delete=False, suffix=".txt") as file:
+                    file.write(b"Quarterly archive")
+                data["path"] = file.name
+                self.addCleanup(os.remove, file.name)
+            if raw["type"] == "google_sheets" and data.get("operation") == "read":
+                data["spreadsheet_id"] = "source-sheet"
             if raw["type"] == "whatsapp" and not data.get("to"):
                 data["to"] = "+919876543210"
+            if raw["type"] == "api_action" and not data.get("url"):
+                data["url"] = self.world.local_url + "/template-api"
+            if raw["type"] == "social_media" and data.get("platform") == "linkedin":
+                data["content"] = "Approved announcement"
             if raw["type"] == "webhook":
                 data["webhook_payload"] = {"event": "test", "email": "lead@example.test"}
+                if template["id"] == 13:
+                    data["webhook_payload"].update(name="Ada", company="North", interest="Demo")
             nodes.append(Node(id=raw["id"], type=raw["type"], data=data))
         edges = [Edge(id=e["id"], source=e["source"], target=e["target"]) for e in template["edges"]]
         return nodes, edges
@@ -310,16 +433,72 @@ class EveryTemplateTests(EveryStepTests):
         failures = []
         for template in TEMPLATES:
             runner.PROCESSED_GMAIL_MESSAGE_IDS.clear()
+            self.world.calls.clear()
             nodes, edges = self.fill(template)
             results = await runner.run_workflow_engine(nodes, edges, self.user_id)
             if "error" in results:
                 failures.append(f"{template['title']}: {results['error']}")
                 continue
+            self.assertEqual(set(results), {node.id for node in nodes}, template["title"])
             for node in nodes:
+                self.assertTrue(str(results[node.id] or "").strip(), (template["title"], node.id))
+                self.assertNotIsInstance(results[node.id], runner.SkipSignal, template["title"])
                 text = str(results.get(node.id))
                 if text.lower().startswith(("error", "skipped")) or any(word in text.lower() for word in HOLLOW):
                     failures.append(f"{template['title']} / {node.data.get('label')} ({node.type}): {text[:160]}")
+            self.check_deliveries(template, nodes)
         self.assertEqual(failures, [], "\n" + "\n".join(failures))
+
+
+    def check_deliveries(self, template, nodes):
+        destinations = {
+            "google_sheets": ("google-sheets", "values.append"),
+            "email": ("google-gmail", "messages.send"),
+            "file_upload": ("google-drive", "files.create"),
+            "discord": ("local", "/discord-saved"),
+            "whatsapp": ("graph.facebook.com", "/messages"),
+            "slack": ("local", "/slack-saved"),
+            "notion": ("api.notion.com", "POST /v1/pages"),
+            "airtable": ("api.airtable.com", "POST /v0/"),
+            "api_action": ("local", "/template-api"),
+        }
+        for kind, destination in destinations.items():
+            expected = sum(n.type == kind and n.data.get("operation") != "read" for n in nodes)
+            deliveries = self.world.sent(*destination)
+            if kind == "file_upload":
+                # Drive creates both spreadsheets and uploaded files.
+                deliveries = [call for call in deliveries if "media_body" in call[2]]
+            self.assertEqual(len(deliveries), expected, (template["title"], kind))
+        for platform, destination in (("twitter", ("x", "create_tweet")), ("linkedin", ("api.linkedin.com", "POST /v2/ugcPosts"))):
+            expected = sum(n.type == "social_media" and n.data["platform"] == platform for n in nodes)
+            self.assertEqual(len(self.world.sent(*destination)), expected, (template["title"], platform))
+        if template["id"] == 23:
+            fields = self.world.sent("api.airtable.com", "POST /v0/")[0][2]["fields"]
+            self.assertEqual(fields["email"], "lead@example.test")
+        if template["id"] == 25:
+            payload = self.world.sent("local", "POST /template-api")[0][2]["payload"]
+            self.assertIn("lead@example.test", payload)
+        if template["id"] == 8:
+            media = self.world.sent("google-drive", "files.create")[0][2]["media_body"]
+            self.assertEqual(media.getbytes(0, media.size()), b"Quarterly archive")
+        if template["id"] in (7, 18, 29):
+            prompts = self.world.sent("api.groq.com", "chat/completions") + self.world.sent("api.openai.com", "chat/completions")
+            self.assertIn("Revenue", prompts[0][2]["messages"][0]["content"])
+        if template["id"] in (13, 15):
+            rows = self.world.sent("google-sheets", "values.append")[0][2]["body"]["values"]
+            if template["id"] == 13:
+                self.assertEqual(rows[-1][:4], ["Ada", "lead@example.test", "North", "Demo"])
+                alert = self.world.sent("local", "/discord-saved")[0][2]["embeds"][0]
+                self.assertIn("North", alert["title"])
+                self.assertIn("10/100", alert["description"])
+            else:
+                headings = self.world.sent("google-sheets", "values.update")[0][2]["body"]["values"][0]
+                invoice = dict(zip(headings, rows[0]))
+                self.assertEqual((invoice["Invoice Number"], invoice["Total"], invoice["Currency"]), ("77", 300, "USD"))
+        if template["id"] == 16:
+            post = self.world.sent("x", "create_tweet")[0][2]
+            self.assertEqual(post["text"], AI_REPLY)
+            self.assertEqual(post["media_ids"], [42])
 
 
 # The template class inherits the per-step tests; run them only once

@@ -1,15 +1,15 @@
 import os
+import tempfile
 import json
 from typing import Dict, Any, List
 from datetime import datetime   
 import mimetypes
 
-# Pandas for Excel parsing
-try:
-    import pandas as pd
-    PANDAS_AVAILABLE = True
-except ImportError:
-    PANDAS_AVAILABLE = False
+from importlib.util import find_spec
+
+# Keep spreadsheet libraries and NumPy out of PDF-only workers.
+PANDAS_AVAILABLE = find_spec("pandas") is not None
+EXCEL_AVAILABLE = find_spec("openpyxl") is not None
 
 # PDF parsing with multiple libraries for better compatibility
 try:
@@ -31,13 +31,6 @@ try:
 except ImportError:
     DOCX_AVAILABLE = False
 
-# Excel parsing with openpyxl (alternative to pandas)
-try:
-    import openpyxl
-    EXCEL_AVAILABLE = True
-except ImportError:
-    EXCEL_AVAILABLE = False
-
 # CSV parsing
 try:
     import csv
@@ -48,8 +41,7 @@ except ImportError:
 # JSON parsing (built-in)
 import json as json_lib
 
-# File directories - Use /tmp for cloud deployment compatibility
-BASE_DIR = "/tmp"
+BASE_DIR = tempfile.gettempdir()
 PARSED_DIR = os.path.join(BASE_DIR, "parsed_documents")
 
 # Create output directory for parsed documents
@@ -252,11 +244,13 @@ async def parse_excel(file_path: str) -> Dict[str, Any]:
     if PANDAS_AVAILABLE:
         try:
             # Read all sheets
-            excel_file = pd.ExcelFile(file_path)
+            import pandas as pd
+            with pd.ExcelFile(file_path) as excel_file:
+                sheet_names = excel_file.sheet_names
             sheets_data = {}
             summary_stats = {}
             
-            for sheet_name in excel_file.sheet_names:
+            for sheet_name in sheet_names:
                 df = pd.read_excel(file_path, sheet_name=sheet_name)
                 
                 # Handle NaN values and convert to appropriate types
@@ -297,13 +291,13 @@ async def parse_excel(file_path: str) -> Dict[str, Any]:
             return {
                 "type": "excel",
                 "sheets": sheets_data,
-                "sheet_names": excel_file.sheet_names,
+                "sheet_names": sheet_names,
                 "summary_statistics": summary_stats,
                 "parsing_method": "pandas",
                 "metadata": {
                     "file_name": os.path.basename(file_path),
                     "file_size": os.path.getsize(file_path),
-                    "sheet_count": len(excel_file.sheet_names),
+                    "sheet_count": len(sheet_names),
                     "total_rows": sum(stats["rows"] for stats in summary_stats.values()),
                     "total_columns": sum(stats["columns"] for stats in summary_stats.values())
                 }
@@ -314,6 +308,7 @@ async def parse_excel(file_path: str) -> Dict[str, Any]:
     # Fallback to openpyxl
     if EXCEL_AVAILABLE:
         try:
+            import openpyxl
             workbook = openpyxl.load_workbook(file_path, data_only=True)
             sheets_data = {}
             
@@ -553,7 +548,7 @@ async def run_document_parser_node(node_data: Dict[str, Any]) -> str:
         
         if "error" in result:
             print(f"❌ Parse error: {result['error']}")
-            return result["error"]
+            return f"Error: {result['error']}"
         
         # Save parsed data to JSON file for downstream nodes
         base_filename = os.path.splitext(os.path.basename(file_path))[0]
@@ -583,7 +578,7 @@ async def run_document_parser_node(node_data: Dict[str, Any]) -> str:
         return f"Document parsed: {output_path}"
         
     except Exception as e:
-        error_msg = f"Document parsing failed: {str(e)}"
+        error_msg = f"Error: Document parsing failed: {str(e)}"
         print(f"❌ {error_msg}")
         return error_msg
 

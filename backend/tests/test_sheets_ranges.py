@@ -5,6 +5,33 @@ from services import googlesheets
 
 
 class SheetsRangeTests(unittest.TestCase):
+    def test_automatic_files_are_scoped_and_headers_precede_rows(self):
+        api = MagicMock()
+        files = api.files()
+        values = api.spreadsheets().values()
+        files.list.return_value.execute.side_effect = [{}, {}, {"files": [{"id": "one"}]}, {}]
+        files.create.return_value.execute.side_effect = [{"id": s} for s in ("one", "two", "other")]
+        headers = ["Name", "Score"]
+        values.get.return_value.execute.side_effect = [{}, {}, {"values": [headers]}, {}]
+        values.append.return_value.execute.return_value = {"updates": {"updatedRows": 1}}
+        with patch.object(googlesheets, "build", return_value=api), patch.object(
+            googlesheets.Credentials, "from_authorized_user_info"
+        ):
+            for user, workflow in [("u", "a"), ("u", "b"), ("u", "a"), ("v", "a")]:
+                result = googlesheets.write_to_sheet(
+                    None, None, [["Score", "Name"], [80, "Sam"]], "{}", structured=True,
+                    user_id=user, workflow_id=workflow, workflow_name="Same title",
+                )
+                self.assertIn("Appended 1 row", result)
+        self.assertEqual([c.kwargs["spreadsheetId"] for c in values.append.call_args_list],
+                         ["one", "two", "one", "other"])
+        self.assertEqual(values.append.call_args_list[2].kwargs["body"]["values"], [["Sam", 80]])
+        scopes = [c.kwargs["body"]["appProperties"]["autoflowWorkflow"] for c in files.create.call_args_list]
+        self.assertEqual(len(set(scopes)), 3)
+        self.assertIn(scopes[0], files.list.call_args_list[2].kwargs["q"])
+        self.assertEqual([c[0] for c in values.method_calls if c[0] in ("update", "append")],
+                         ["update", "append", "update", "append", "append", "update", "append"])
+
     def test_append_uses_the_requested_range_or_a_default(self):
         cases = (
             (None, "A1:Z", "A1:Z"),

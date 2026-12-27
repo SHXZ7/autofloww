@@ -1,4 +1,5 @@
 import os
+import tempfile
 import uuid
 import json
 from datetime import datetime
@@ -33,8 +34,7 @@ try:
 except ImportError:
     DOCX_AVAILABLE = False
 
-# File directories - Use /tmp for cloud deployment compatibility
-BASE_DIR = "/tmp"
+BASE_DIR = tempfile.gettempdir()
 OUTPUT_DIR = os.path.join(BASE_DIR, "generated_reports")
 
 # Ensure directory exists with absolute path

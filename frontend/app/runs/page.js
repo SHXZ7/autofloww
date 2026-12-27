@@ -293,6 +293,11 @@ function Step({ step }) {
             <pre className={`whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[#3D2E26] ${long && !expanded ? "line-clamp-4" : ""}`}>
               {step.text}
             </pre>
+            {step.text === "Error: Stability AI API request failed (429)" && (
+              <p className="mt-2 text-xs text-[#80502b]">
+                Check Stability AI credits and rate limits. You can also choose Gemini in the Image step.
+              </p>
+            )}
           </div>
           {long && (
             <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded} className="mt-1.5 cursor-pointer text-xs font-semibold text-[#C2441F] hover:underline">

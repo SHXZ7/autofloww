@@ -31,7 +31,8 @@ export default function ServiceCard({ service, tone, status, action, onClick, ta
 }
 
 /** The pill and button wording for a service, from how many of its keys are saved. */
-export function serviceState({ saved, total }) {
+export function serviceState({ saved, total, server }) {
+  if (server) return { tone: "good", status: "Server configured", action: "Manage" }
   if (saved === total) return { tone: "good", status: "Connected", action: "Manage" }
   if (saved > 0) return { tone: "warn", status: `${saved} of ${total} saved`, action: "Manage" }
   return { tone: "muted", status: "Not connected", action: "Connect" }

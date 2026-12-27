@@ -1,5 +1,10 @@
 /** @type {import('next').NextConfig} */
-const nextConfig = {
+const nextConfig = process.env.NEXT_PUBLIC_CLOUDFLARE_PAGES === "1" ? {
+  output: "export",
+  images: { unoptimized: true },
+  env: { NEXT_PUBLIC_API_URL: "/_backend" },
+} : {
+  devIndicators: false,
   async headers() {
     return [
       {

@@ -1,204 +1,54 @@
 "use client"
-import { useState, useEffect } from 'react'
-import Link from 'next/link'
-import { usePathname } from 'next/navigation'
-import { useAuthStore } from '../stores/authStore'
-import { LogoMark } from "./Logo"
-import {
-  BoltIcon,
-  RectangleStackIcon,
-  DocumentDuplicateIcon,
-  PlayCircleIcon,
-  PuzzlePieceIcon,
-  Cog6ToothIcon,
-  ArrowLeftOnRectangleIcon,
-  SparklesIcon,
-} from '@heroicons/react/24/outline'
 
-const NAV_LINKS = [
-  { href: '/',             label: 'Flow',         icon: BoltIcon,             iconColor: '#EB5E3D' },
-  { href: '/workflows',    label: 'Workflows',    icon: RectangleStackIcon,   iconColor: '#5B9EB5' },
-  { href: '/templates',    label: 'Templates',    icon: DocumentDuplicateIcon,iconColor: '#DDA449' },
-  { href: '/runs',         label: 'Runs',         icon: PlayCircleIcon,        iconColor: '#2EA38D' },
-  { href: '/integrations', label: 'Integrations', icon: PuzzlePieceIcon,       iconColor: '#9B5A53' },
-  { href: '/settings',     label: 'Settings',     icon: Cog6ToothIcon,         iconColor: '#736357' },
+import Link from "next/link"
+import { usePathname } from "next/navigation"
+import { Activity, Blocks, LayoutGrid, LogOut, Settings2, Workflow, Folders } from "lucide-react"
+import { useAuthStore } from "../stores/authStore"
+import { LogoMark } from "./Logo"
+import styles from "./WorkspaceNav.module.css"
+
+const links = [
+  { href: "/", label: "Flow", icon: Workflow },
+  { href: "/workflows", label: "Workflows", icon: Folders },
+  { href: "/templates", label: "Templates", icon: LayoutGrid },
+  { href: "/runs", label: "Runs", icon: Activity },
+  { href: "/integrations", label: "Integrations", icon: Blocks, desktopOnly: true },
+  { href: "/settings", label: "Settings", icon: Settings2 },
 ]
 
-function NavItem({ href, label, Icon, isActive, open, iconColor }) {
-  return (
-    <Link href={href} style={{ textDecoration: 'none', display: 'block' }}
-    title={!open ? label : undefined}>
-      <div
-        style={{
-          display: 'flex', alignItems: 'center', gap: '12px',
-          padding: open ? '10px 14px' : '10px',
-          borderRadius: '12px', cursor: 'pointer',
-          justifyContent: open ? 'flex-start' : 'center',
-          background: isActive ? '#EDE6DC' : 'transparent',
-          color: isActive ? '#241812' : '#736357',
-          border: isActive ? '1px solid #E5DCD0' : '1px solid transparent',
-          fontSize: '14px', fontWeight: isActive ? '700' : '500',
-          whiteSpace: 'nowrap', overflow: 'hidden',
-          transition: 'all 0.15s ease',
-        }}
-        onMouseEnter={e => {
-          if (!isActive) { e.currentTarget.style.background = '#F6F1EA'; e.currentTarget.style.color = '#241812' }
-        }}
-        onMouseLeave={e => {
-          if (!isActive) { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = '#736357' }
-        }}
-      >
-        <Icon style={{ width: '20px', height: '20px', flexShrink: 0, color: isActive ? '#EB5E3D' : iconColor }} />
-        {open && <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', color: isActive ? '#241812' : '#736357' }}>{label}</span>}
-      </div>
-    </Link>
-  )
-}
-
-export default function TopNav() {
-  const [open, setOpen] = useState(false)
+export default function TopNav({ mobile }) {
   const pathname = usePathname()
-  const { user, logout } = useAuthStore()
+  const user = useAuthStore(state => state.user)
+  const logout = useAuthStore(state => state.logout)
+  const items = links.filter(item => !mobile || !item.desktopOnly).map(({ href, label, icon: Icon }) => (
+    <Link key={href} href={href} className={styles.item}
+      aria-current={pathname === href || pathname.startsWith(href + "/") ? "page" : undefined}>
+      <Icon aria-hidden size={21} strokeWidth={1.85} />
+      <span>{label}</span>
+    </Link>
+  ))
+
+  if (mobile) return <nav aria-label="Workspace" className={styles.dock}>{items}</nav>
 
   return (
-    <nav
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-      style={{
-        width: open ? '230px' : '68px',
-        minWidth: open ? '230px' : '68px',
-        height: '100%',
-        background: '#FFFFFF',
-        borderRight: '1px solid #E5DCD0',
-        display: 'flex',
-        flexDirection: 'column',
-        flexShrink: 0,
-        overflow: 'hidden',
-        zIndex: 50,
-        transition: 'width 0.22s cubic-bezier(0.4,0,0.2,1), min-width 0.22s cubic-bezier(0.4,0,0.2,1)',
-      }}>
-
-      {/* Brand Robot Logo */}
-      <Link href="/homepage" style={{ textDecoration: 'none' }}>
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '12px',
-          padding: open ? '20px 16px' : '20px 14px',
-          flexShrink: 0,
-          overflow: 'hidden',
-          cursor: 'pointer',
-        }}>
-          <LogoMark size={36} />
-          <span style={{
-            fontFamily: 'var(--font-heading)',
-            fontSize: '19px',
-            fontWeight: '700',
-            color: '#241812',
-            letterSpacing: '-0.035em',
-            whiteSpace: 'nowrap',
-            opacity: open ? 1 : 0,
-            transition: 'opacity 0.18s ease',
-          }}>AutoFlow</span>
+    <div className={styles.rail}>
+      <nav aria-label="Workspace" className={styles.panel}>
+        <Link href="/homepage" className={styles.brand}>
+          <LogoMark size={34} />
+          <span>AutoFlow</span>
+        </Link>
+        {items}
+        <div className={styles.account}>
+          <Link href="/settings?tab=profile" className={styles.profile} aria-label="Your profile">
+            <b>{user?.name?.[0]?.toUpperCase() || "U"}</b>
+            <span>{user?.name || "Workspace user"}<small>{user?.email}</small></span>
+          </Link>
+          <button type="button" className={styles.item} onClick={logout}>
+            <LogOut size={19} strokeWidth={1.85} aria-hidden />
+            <span>Sign out</span>
+          </button>
         </div>
-      </Link>
-
-      {/* Top divider */}
-      <div style={{ height: '1px', background: '#E5DCD0', margin: '0 12px 14px' }} />
-
-      {/* Main navigation list */}
-      <div style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '4px',
-        padding: '0 10px',
-        flex: 1,
-      }}>
-        {NAV_LINKS.map(link => (
-          <NavItem
-            key={link.href}
-            href={link.href}
-            label={link.label}
-            Icon={link.icon}
-            iconColor={link.iconColor}
-            isActive={pathname === link.href}
-            open={open}
-          />
-        ))}
-      </div>
-
-      {/* Bottom section with User profile & Logout */}
-      <div style={{
-        padding: '12px 10px',
-        borderTop: '1px solid #E5DCD0',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '6px',
-      }}>
-        {/* User profile snippet */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          padding: open ? '8px 10px' : '8px',
-          borderRadius: '12px',
-          background: '#F6F1EA',
-          justifyContent: open ? 'flex-start' : 'center',
-        }}>
-          <div style={{
-            width: '28px',
-            height: '28px',
-            borderRadius: '50%',
-            background: '#241812',
-            color: '#F6F1EA',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: '12px',
-            fontWeight: '700',
-            flexShrink: 0,
-          }}>
-            {user?.name ? user.name[0].toUpperCase() : 'U'}
-          </div>
-          {open && (
-            <div style={{ overflow: 'hidden', flex: 1 }}>
-              <div style={{ fontSize: '12px', fontWeight: '700', color: '#241812', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
-                {user?.name || 'Workspace User'}
-              </div>
-              <div style={{ fontSize: '11px', color: '#736357', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
-                {user?.email || 'user@autoflow.com'}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Logout Button */}
-        <button
-          onClick={logout}
-          title="Sign out"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            padding: open ? '8px 12px' : '8px',
-            borderRadius: '10px',
-            border: 'none',
-            background: 'transparent',
-            color: '#736357',
-            cursor: 'pointer',
-            justifyContent: open ? 'flex-start' : 'center',
-            fontSize: '12px',
-            fontWeight: '600',
-            transition: 'all 0.15s ease',
-          }}
-          onMouseEnter={e => { e.currentTarget.style.background = '#EDE6DC'; e.currentTarget.style.color = '#EB5E3D' }}
-          onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = '#736357' }}
-        >
-          <ArrowLeftOnRectangleIcon style={{ width: '18px', height: '18px', flexShrink: 0 }} />
-          {open && <span>Sign Out</span>}
-        </button>
-      </div>
-
-    </nav>
+      </nav>
+    </div>
   )
 }

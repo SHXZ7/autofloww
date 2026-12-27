@@ -1,0 +1,22 @@
+{
+  "name": "autoflow",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-06-01",
+  "assets": {
+    "directory": "../frontend/out",
+    "binding": "ASSETS",
+    "run_worker_first": ["/_backend/*"],
+    "html_handling": "drop-trailing-slash"
+  },
+  "containers": [{
+    "class_name": "AutoFlowApi",
+    "image": "../backend/Cloudflare.Dockerfile",
+    "image_build_context": "../backend",
+    "instance_type": "lite",
+    "max_instances": 1
+  }],
+  "durable_objects": {
+    "bindings": [{ "name": "API", "class_name": "AutoFlowApi" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AutoFlowApi"] }]
+}

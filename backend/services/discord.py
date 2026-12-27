@@ -4,6 +4,7 @@ import re
 import aiohttp
 import asyncio
 import os
+from yarl import URL
 from typing import Dict, Any, Optional, List
 
 async def send_discord_message(webhook_url: str, content: str, embeds: Optional[list] = None, files: Optional[list] = None):
@@ -43,6 +44,27 @@ async def send_discord_message(webhook_url: str, content: str, embeds: Optional[
     except Exception as e:
         return {"error": f"Failed to send Discord message: {str(e)}"}
 
+async def _discord_message_link(session, endpoint, response):
+    """Incoming webhook responses can omit guild_id. Only query Discord for metadata."""
+    if response.status != 200:
+        return ""
+    try:
+        message = await response.json()
+        guild = message.get("guild_id")
+        if not guild:
+            async with session.get(endpoint.with_query(None), allow_redirects=False,
+                                   timeout=aiohttp.ClientTimeout(total=3)) as metadata:
+                if metadata.status == 200:
+                    guild = (await metadata.json()).get("guild_id")
+        parts = [str(value) for value in (guild, message.get("channel_id"), message.get("id"))]
+        if all(re.fullmatch(r"[0-9]+", part) for part in parts):
+            return " https://discord.com/channels/" + "/".join(parts)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, AttributeError):
+        # Delivery succeeded even if the optional message link is unavailable.
+        pass
+    return ""
+
+
 async def run_discord_node(discord_data: Dict[str, Any]) -> str:
     """Send message to Discord via webhook"""
     try:
@@ -56,37 +78,41 @@ async def run_discord_node(discord_data: Dict[str, Any]) -> str:
             return "Error: Discord webhook URL not configured"
 
         print(f"🎮 Sending Discord message to webhook")
-        print(f"📝 Message: {message[:100]}..." if message else "📝 Message: (embeds only)")
-        print(f"🔗 Webhook: {webhook_url[:50]}...")
 
         # Prepare payload
         payload = {
+            "allowed_mentions": {"parse": []},
             "username": username,
             "avatar_url": "https://i.imgur.com/4M34hi2.png"  # AutoFlow bot avatar
         }
 
         # Add message content if provided
         if message:
-            payload["content"] = message
+            payload["content"] = message[:2000]
 
         # Add embeds if provided
         if embeds:
             payload["embeds"] = embeds[:10]  # Discord limit is 10 embeds
             print(f"📊 Sending {len(embeds)} embed(s)")
 
-        # If no message and no embeds, send default message
         if not message and not embeds:
-            payload["content"] = "🤖 AutoFlow workflow completed successfully!"
+            return "Error: No Discord message or workflow result to send."
 
         # Use aiohttp for async request with timeout
         timeout = aiohttp.ClientTimeout(total=10)
 
+        endpoint = URL(webhook_url)
+        official = (endpoint.scheme == "https" and endpoint.host in {"discord.com", "discordapp.com"}
+                    and re.fullmatch(r"/api/(?:v[0-9]+/)?webhooks/[0-9]+/[\w.-]+/?", endpoint.path))
+        if official:
+            endpoint = endpoint.update_query(wait="true")
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(webhook_url, json=payload) as response:
+            async with session.post(str(endpoint), json=payload) as response:
                 # 204 normally, 200 when the address asks Discord to wait for the message
                 if 200 <= response.status < 300:
                     print("✅ Discord message sent successfully!")
-                    return "Discord message sent successfully"
+                    link = await _discord_message_link(session, endpoint, response) if official else ""
+                    return "Discord message sent successfully" + link
                 else:
                     error_text = await response.text()
                     print(f"❌ Discord webhook failed: {response.status} - {error_text}")

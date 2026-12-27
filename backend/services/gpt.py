@@ -1,6 +1,7 @@
 # services/gpt.py
 
 from dotenv import load_dotenv
+from . import gemini
 import os
 import httpx
 import asyncio
@@ -18,8 +19,7 @@ GROQ_MODEL_MAP = {
     "gpt-3.5": "openai/gpt-oss-20b",
     "claude": "openai/gpt-oss-120b",
     "llama": "openai/gpt-oss-120b",
-    # Qwen / Gemini / Mistral
-    "gemini": "qwen/qwen3.8-27b",
+    # Qwen / Mistral
     "mistral": "qwen/qwen3.8-27b",
     "qwen": "qwen/qwen3.8-27b",
 }
@@ -91,56 +91,34 @@ def _resolve_groq_model(model: str) -> str:
     return "openai/gpt-oss-120b"
 
 
-async def fetch_live_models(user_openai_key: str = None) -> dict:
-    """Fetch live available models from Groq and OpenAI APIs."""
+async def fetch_live_models(user_openai_key=None, gemini_key=None, groq_key=None, *, use_server_gemini=True, anthropic_key=None) -> dict:
+    """Only offer tested Groq chat models still listed by the provider."""
     models_list = []
-    groq_api_key = os.getenv("GROQ_API_KEY")
-
-    # 1. Fetch live models from Groq
+    groq_api_key = groq_key or os.getenv("GROQ_API_KEY")
+    names = {
+        "openai/gpt-oss-120b": "GPT-OSS 120B",
+        "openai/gpt-oss-20b": "GPT-OSS 20B",
+        "qwen/qwen3.8-27b": "Qwen 3.8 27B",
+        "allam-2-7b": "Allam 2 7B",
+    }
     if groq_api_key:
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                res = await client.get(
-                    "https://api.groq.com/openai/v1/models",
-                    headers={"Authorization": f"Bearer {groq_api_key}"}
-                )
-                if res.status_code == 200:
-                    data = res.json().get("data", [])
-                    for m in data:
-                        m_id = m.get("id", "")
-                        # Filter out audio whisper and safety guard models
-                        if any(skip in m_id.lower() for skip in ["whisper", "prompt-guard", "safeguard"]):
-                            continue
-                        
-                        # Generate clean friendly display name
-                        clean_name = m_id
-                        if m_id == "openai/gpt-oss-120b":
-                            clean_name = "GPT-OSS 120B (High Capacity)"
-                        elif m_id == "openai/gpt-oss-20b":
-                            clean_name = "GPT-OSS 20B (Fast)"
-                        elif m_id == "qwen/qwen3.8-27b":
-                            clean_name = "Qwen 3.8 27B (Multilingual)"
-                        elif m_id == "allam-2-7b":
-                            clean_name = "Allam 2 7B"
-                        elif "/" in m_id:
-                            clean_name = m_id.split("/")[-1].replace("-", " ").title()
-
-                        ctx = m.get("context_window", 131072)
-                        ctx_label = f"{round(ctx / 1024)}k ctx" if ctx else "128k ctx"
-
-                        models_list.append({
-                            "id": m_id,
-                            "name": clean_name,
-                            "provider": "Groq",
-                            "context_window": ctx,
-                            "context_label": ctx_label,
-                            "is_default": m_id == "openai/gpt-oss-120b"
-                        })
-        except Exception as e:
-            print(f"Notice fetching Groq models: {e}")
+            async with httpx.AsyncClient(timeout=8) as client:
+                res = await client.get(GROQ_MODELS_URL, headers={"Authorization": f"Bearer {groq_api_key}"})
+                for row in (res.json().get("data", []) if res.status_code == 200 else []):
+                    mid = row.get("id")
+                    if mid not in names or not row.get("active", True):
+                        continue
+                    limit = row.get("context_window") or 0
+                    models_list.append(dict(id=mid, name=names[mid], provider="Groq",
+                                            context_window=limit, context_label=f"{round(limit / 1024)}k ctx",
+                                            is_default=mid == "openai/gpt-oss-120b"))
+        except (httpx.HTTPError, ValueError, TypeError):
+            pass
+    models_list.extend(await gemini.models(gemini_key or (gemini.server_key() if use_server_gemini else None)))
 
     # 2. Fetch live models from OpenAI if user has key configured
-    openai_key = user_openai_key or os.getenv("OPENAI_API_KEY")
+    openai_key = user_openai_key
     if openai_key:
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
@@ -165,51 +143,32 @@ async def fetch_live_models(user_openai_key: str = None) -> dict:
         except Exception as e:
             print(f"Notice fetching OpenAI models: {e}")
 
-    # Fallback to verified active models if provider query failed or returned empty
-    if not models_list:
-        models_list = [
-            {
-                "id": "openai/gpt-oss-120b",
-                "name": "GPT-OSS 120B (High Capacity)",
-                "provider": "Groq",
-                "context_window": 131072,
-                "context_label": "128k ctx",
-                "is_default": True
-            },
-            {
-                "id": "openai/gpt-oss-20b",
-                "name": "GPT-OSS 20B (Fast)",
-                "provider": "Groq",
-                "context_window": 131072,
-                "context_label": "128k ctx",
-                "is_default": False
-            },
-            {
-                "id": "qwen/qwen3.8-27b",
-                "name": "Qwen 3.8 27B (Multilingual)",
-                "provider": "Groq",
-                "context_window": 131072,
-                "context_label": "128k ctx",
-                "is_default": False
-            },
-            {
-                "id": "allam-2-7b",
-                "name": "Allam 2 7B",
-                "provider": "Groq",
-                "context_window": 4096,
-                "context_label": "4k ctx",
-                "is_default": False
-            }
-        ]
+    if anthropic_key:
+        try:
+            async with httpx.AsyncClient(timeout=8) as client:
+                response = await client.get("https://api.anthropic.com/v1/models",
+                                            headers=_anthropic_headers(anthropic_key))
+                if response.status_code == 200:
+                    for row in response.json().get("data", []):
+                        mid = row.get("id", "")
+                        if mid.startswith("claude-"):
+                            models_list.append(dict(id="anthropic/" + mid, name=row.get("display_name") or mid,
+                                                    provider="Anthropic", is_default=False))
+        except (httpx.HTTPError, ValueError, TypeError):
+            pass
 
     # Sort so default / top models appear first
     models_list.sort(key=lambda x: (not x.get("is_default", False), x.get("provider", ""), x.get("name", "")))
 
-    current_default = models_list[0]["id"] if models_list else "openai/gpt-oss-120b"
+    current_default = models_list[0]["id"] if models_list else None
     return {
         "current_model": current_default,
         "models": models_list
     }
+
+
+def _anthropic_headers(key):
+    return {"x-api-key": key, "anthropic-version": "2023-06-01"}
 
 
 async def run_gpt_node(
@@ -220,15 +179,26 @@ async def run_gpt_node(
     groq_api_key: Optional[str] = None,
     openai_api_key: Optional[str] = None,
     allow_server_keys: bool = True,
+    gemini_api_key: Optional[str] = None,
+    anthropic_api_key: Optional[str] = None,
 ) -> str:
-    """Run an AI node on the requested model.
-
-    OpenAI models run on OpenAI when an OpenAI key is available. Everything else
-    runs on Groq: the requested model if Groq serves it, otherwise the closest
-    match in GROQ_MODEL_MAP. Keys passed in take priority over server keys,
-    which are used only when `allow_server_keys` is true.
-    """
+    """Keep Gemini requests on Google, including when credentials are missing."""
     try:
+        if model.startswith("anthropic/"):
+            if not anthropic_api_key:
+                return "Error: Add an Anthropic key in Settings > API keys."
+            async with httpx.AsyncClient(timeout=60) as client:
+                response = await client.post("https://api.anthropic.com/v1/messages",
+                    headers=_anthropic_headers(anthropic_api_key),
+                    json={"model": model.split("/", 1)[1], "max_tokens": max_tokens,
+                          "messages": [{"role": "user", "content": prompt}]})
+            if response.status_code != 200:
+                return f"Error: Anthropic request failed ({response.status_code})"
+            return "\n".join(part["text"] for part in response.json().get("content", [])
+                              if part.get("type") == "text") or "Error: Empty Anthropic response"
+        if gemini.is_gemini(model):
+            key = gemini_api_key or (gemini.server_key() if allow_server_keys else None)
+            return await gemini.generate(key, model, [{"text": prompt}], max_tokens, temperature)
         if allow_server_keys:
             groq_api_key = groq_api_key or os.getenv("GROQ_API_KEY")
             openai_api_key = openai_api_key or os.getenv("OPENAI_API_KEY")
@@ -250,7 +220,6 @@ async def run_gpt_node(
             if actual_model != model:
                 print(f"[AI] '{model}' is not available here, using {actual_model} instead")
 
-        print(f"[AI] Running {actual_model} via {provider} with prompt: {prompt[:100]}...")
 
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -287,7 +256,6 @@ async def run_gpt_node(
 
                 if "choices" in result and len(result["choices"]) > 0:
                     content = result["choices"][0]["message"]["content"]
-                    print(f"[OK] {actual_model} response: {content[:100]}...")
                     return content
                 else:
                     return f"Error: No response from {actual_model}"

@@ -16,6 +16,7 @@ const EMPTY = { key: "", isActive: false }
 export function useApiKeys() {
   const getApiKeys = useAuthStore((state) => state.getApiKeys)
   const updateApiKeys = useAuthStore((state) => state.updateApiKeys)
+  const [cloudflareDefault, setCloudflareDefault] = useState(false)
   const [saved, setSaved] = useState({})
   const [status, setStatus] = useState("loading") // "loading" | "ready" | "error"
   const [attempt, setAttempt] = useState(0)
@@ -25,6 +26,7 @@ export function useApiKeys() {
     getApiKeys().then((result) => {
       if (!current) return
       if (result.success && result.apiKeys) {
+        setCloudflareDefault(Boolean(result.imageProviders?.cloudflare && !result.apiKeys.cloudflare_api_token?.isActive))
         setSaved(result.apiKeys)
         setStatus("ready")
       } else {
@@ -50,6 +52,14 @@ export function useApiKeys() {
       if (typed) added.push(key)
       payload[key] = typed ? { key: typed, isActive: true } : saved[key] || EMPTY
     }
+    if (added.some(key => key.startsWith("cloudflare_"))) {
+      if (!payload.cloudflare_api_token.isActive || !payload.cloudflare_account_id.isActive) {
+        return { success: false, error: "Enter both your Cloudflare account ID and API token." }
+      }
+      if (values.cloudflare_account_id?.trim() && !/^[a-f0-9]{32}$/i.test(values.cloudflare_account_id.trim())) {
+        return { success: false, error: "Enter a 32-character hexadecimal account ID." }
+      }
+    }
     const result = await updateApiKeys(payload)
     if (result.success) {
       setSaved((previous) => ({ ...previous, ...Object.fromEntries(added.map((key) => [key, SAVED])) }))
@@ -59,6 +69,7 @@ export function useApiKeys() {
 
   /** How many of a service's required fields are saved. */
   const progress = (service) => {
+    if (service.id === "cloudflare" && cloudflareDefault && !isSaved("cloudflare_api_token")) return { saved: 2, total: 2, server: true }
     const required = service.fields.filter((field) => !field.optional)
     return { saved: required.filter((field) => isSaved(field.key)).length, total: required.length }
   }

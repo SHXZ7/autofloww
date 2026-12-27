@@ -15,6 +15,15 @@ export const CATEGORIES = [
 
 export const SERVICES = [
   {
+    id: "gemini",
+    name: "Google Gemini",
+    category: "ai",
+    colour: "#4285F4",
+    about: "Workflow generation, text, images and voice dictation.",
+    link: ["Get a Gemini key", "https://aistudio.google.com/apikey"],
+    fields: [{ key: "gemini", label: "API key", placeholder: "Enter your Gemini API key" }],
+  },
+  {
     id: "groq",
     name: "Groq",
     category: "ai",
@@ -24,6 +33,15 @@ export const SERVICES = [
     fields: [{ key: "groq", label: "API key", placeholder: "gsk_..." }],
   },
   {
+    id: "anthropic",
+    name: "Anthropic",
+    category: "ai",
+    colour: "#AE5838",
+    about: "Claude models for workflows. Enable in AI models.",
+    link: ["Get an Anthropic key", "https://console.anthropic.com/settings/keys"],
+    fields: [{ key: "anthropic", label: "API key", placeholder: "sk-ant-..." }],
+  },
+  {
     id: "openai",
     name: "OpenAI",
     category: "ai",
@@ -31,6 +49,18 @@ export const SERVICES = [
     about: "GPT models and image generation.",
     link: ["Get an OpenAI key", "https://platform.openai.com/api-keys"],
     fields: [{ key: "openai", label: "API key", placeholder: "sk-..." }],
+  },
+  {
+    id: "cloudflare",
+    name: "Cloudflare Workers AI",
+    category: "ai",
+    colour: "#F48120",
+    about: "Generate square images with FLUX.1 Schnell.",
+    link: ["Create a Cloudflare token", "https://dash.cloudflare.com/profile/api-tokens"],
+    fields: [
+      { key: "cloudflare_account_id", label: "Account ID", placeholder: "32-character account ID", help: "Copy the account ID from Cloudflare Account Home." },
+      { key: "cloudflare_api_token", label: "API token", placeholder: "Workers AI token", help: "Choose Workers AI Read for this account." },
+    ],
   },
   {
     id: "stability",

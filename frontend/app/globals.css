@@ -304,6 +304,14 @@ html.light body {
   color: #0f172a;
 }
 
+/* Keep touchpad overscroll inside the signed-in workspace. */
+html:has(.app-shell),
+html.light body:has(.app-shell) {
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--background);
+}
+
 /* ---- App shell: sidebar nav ---- */
 html.light nav[style] {
   background-color: #ffffff !important;

@@ -6,13 +6,19 @@
  */
 
 import React, { useMemo } from "react";
+import { Bot, ArrowUpRight, Workflow, CircleCheck, ClipboardList } from "lucide-react";
 import { XMarkIcon, ArrowPathIcon, Squares2X2Icon } from "@heroicons/react/24/outline";
 import { useFlowStore } from "../stores/flowStore";
 import { nodeType, stepSummary } from "../lib/nodeTypes";
 import { orderedSteps, stepName } from "../lib/draft";
 import { resultState } from "./editor/runResult";
+import StepForm from "./editor/stepForms";
 
 interface AgentStreamViewProps {
+  ready?: boolean;
+  setup?: React.ReactNode;
+  running?: boolean;
+  onExample?: (text: string) => void;
   nodes?: any[];
   edges?: any[];
   pendingWorkflow?: any;
@@ -22,7 +28,7 @@ interface AgentStreamViewProps {
   onRemovePendingStep?: (stepId: string) => void;
 }
 
-const BACKDROP = {
+export const BACKDROP = {
   backgroundColor: "#F6F1EA",
   backgroundImage: "radial-gradient(#E5DCD0 1.5px, transparent 1.5px)",
   backgroundSize: "24px 24px",
@@ -64,6 +70,10 @@ function deliverySummary(type: string, text: string) {
 }
 
 export function AgentStreamView({
+  ready = false,
+  setup,
+  running,
+  onExample,
   nodes = [],
   edges = [],
   pendingWorkflow,
@@ -75,6 +85,7 @@ export function AgentStreamView({
   const workflowStatus = useFlowStore((s: any) => s.workflowStatus);
   const lastRun = useFlowStore((s: any) => s.lastRun);
   const gmailCheck = useFlowStore((s: any) => s.gmailCheck);
+  const [formEditorId, setFormEditorId] = React.useState<string | null>(null);
 
   const isDraft = Boolean(pendingWorkflow?.nodes?.length);
   const steps = useMemo(
@@ -88,56 +99,86 @@ export function AgentStreamView({
   const failed = states.filter((s: any) => s?.state === "error").length;
   const finished = states.filter((s: any) => s?.state === "done").length;
   const showGmailCheck = !isDraft && steps.some((step: any) => step.type === "gmail_trigger");
+  const formStep = !isDraft ? nodes.find((step: any) => step.type === "webhook" && step.id === formEditorId) : null;
 
   // Leave room for the chat bar docked over the bottom of this view
-  const bottomRoom = isDraft ? (isMobile ? 420 : 340) : isMobile ? 300 : 220;
+  const bottomRoom = isDraft ? (isMobile ? 420 : 340) : steps.length ? 0 : isMobile ? 300 : 220;
 
   if (!steps.length && !isGenerating) {
-    return <div className="relative w-full h-full select-none" style={BACKDROP} />;
+    return (
+      <div className="h-full overflow-y-auto px-5 pt-20" style={bottomRoom ? { ...BACKDROP, paddingBottom: bottomRoom } : undefined}>
+        <section className="mx-auto max-w-lg text-center sm:mt-[6vh]">
+          <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-2xl bg-[#30241e] text-[#ff926d]"><Bot size={26} /></div>
+          <h2 className="text-2xl font-bold tracking-tight text-[#241812] sm:text-3xl">What should I automate?</h2>
+          <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[#726359]">I’ll set up the steps and ask for any missing details. You decide when to run.</p>
+          <div className="mt-6 grid gap-2">
+            {[
+              ["Save an image to Drive", "Create a square product image with Cloudflare Workers AI (FLUX) and upload it to Google Drive. Ask me what to draw."],
+              ["Track invoices in Sheets", "When a new invoice arrives in Gmail, extract the vendor, amount and due date with AI and append a row to Google Sheets."],
+              ["Test an API request", "Make a GET request to a URL I will provide, then wait two seconds."],
+            ].map(([title, text]) => <button key={title} type="button" onClick={() => onExample?.(text)}
+              className="flex items-center justify-between rounded-xl border border-[#e5dcd0] bg-white px-4 py-3 text-left text-sm font-medium text-[#30241e] hover:border-[#eb5e3d]">
+              {title}<ArrowUpRight size={16} color="#be4829" />
+            </button>)}
+          </div>
+        </section>
+      </div>
+    );
   }
 
   let title: string;
   let subtitle: string;
-  if (!steps.length) {
-    title = "Drafting your workflow";
+  if (running) {
+    title = "Running your workflow";
+    subtitle = "Waiting for the workflow result…";
+  } else if (!steps.length) {
+    title = "Setting up your workflow";
     subtitle = "This usually takes a few seconds.";
   } else if (isDraft) {
     title = `Draft: ${plural(steps.length, "step")}`;
     subtitle = "Nothing has run yet. Check each step, then add the draft to the canvas.";
   } else if (lastRun) {
-    title = `Your workflow: ${plural(steps.length, "step")}`;
+    title = "Workflow review";
     const label = lastRun.source === "gmail" ? "Last Gmail-triggered run" : "Last run";
     subtitle = failed
       ? `${label} at ${timeOf(lastRun.at)}. ${plural(failed, "step")} failed, ${finished} done.`
       : `${label} at ${timeOf(lastRun.at)}. ${finished} of ${steps.length} steps done.`;
   } else {
-    title = `Your workflow: ${plural(steps.length, "step")}`;
-    subtitle = workflowStatus === "active" ? "Live. It runs on its own when its trigger fires." : "Not run yet. Press Run to try it.";
+    title = "Workflow review";
+    subtitle = workflowStatus === "active" ? "Live. It runs on its own when its trigger fires." : "";
   }
 
   return (
     <div
-      className="relative w-full h-full overflow-y-auto px-3 sm:px-4 pt-14 sm:pt-16 select-none no-scrollbar"
-      style={{ ...BACKDROP, paddingBottom: bottomRoom }}
+      className={`relative w-full h-full overflow-y-auto px-3 sm:px-4 ${isMobile ? "pt-14" : "pt-3"}`}
+      style={bottomRoom ? { ...BACKDROP, paddingBottom: bottomRoom } : undefined}
     >
       <section
-        className="relative mx-auto w-full max-w-xl rounded-2xl bg-white border border-[#E5DCD0] shadow-[0_1px_2px_rgba(36,24,18,0.04),0_8px_24px_rgba(36,24,18,0.06)]"
+        className="relative mx-auto w-full max-w-[640px] rounded-[18px] bg-white border border-[#E5DCD0] shadow-[0_1px_2px_rgba(36,24,18,0.04),0_12px_32px_rgba(56,34,21,0.10)]"
         aria-busy={isGenerating}
       >
         {/* Header */}
-        <header className="flex items-start justify-between gap-3 px-5 sm:px-6 pt-5 pb-4 border-b border-[#EFE7DC]">
-          <div className="min-w-0">
+        <header className="flex items-center gap-2 rounded-t-[17px] bg-gradient-to-r from-[#281D19] to-[#463027] px-3 py-2.5 sm:gap-3 sm:px-4">
+          <span className="hidden size-8 shrink-0 items-center justify-center rounded-[10px] bg-[#F46B46] text-white sm:flex">
+            <Workflow size={18} />
+          </span>
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <h2 className="text-[15px] font-semibold text-[#241812] leading-snug">{title}</h2>
+              <h2 className="text-[15px] font-semibold tracking-tight text-white leading-snug">{title}</h2>
+              {!!steps.length && !isDraft && (
+                <span className="shrink-0 rounded-md bg-white/10 px-1.5 py-0.5 text-[11px] font-medium text-[#FFE3D5]">
+                  {plural(steps.length, "step")}
+                </span>
+              )}
               {isDraft && (
                 <span className="shrink-0 rounded-full bg-[#FBEDE7] px-2 py-0.5 text-[11px] font-semibold text-[#B5432A]">
                   Not added yet
                 </span>
               )}
             </div>
-            <p className="mt-1 text-[13px] leading-relaxed text-[#7A6A5E]">{subtitle}</p>
+            {subtitle && <p className="mt-1 text-[13px] leading-snug text-[#F2DFD4]">{subtitle}</p>}
             {showGmailCheck && (gmailCheck || lastRun?.subject) && (
-              <div className="mt-2 space-y-1 text-[12.5px] leading-relaxed text-[#69564B]" aria-live="polite">
+              <div className="mt-2 space-y-1 text-[12.5px] leading-relaxed text-[#F2DFD4]" aria-live="polite">
                 {lastRun?.subject && <p><span className="font-semibold">Email in last run</span> · {lastRun.subject}</p>}
                 {gmailCheck && (
                   <p>
@@ -150,15 +191,39 @@ export function AgentStreamView({
             )}
           </div>
           {isGenerating && steps.length > 0 && (
-            <span className="shrink-0 inline-flex items-center gap-1.5 text-[12px] font-medium text-[#7A6A5E]">
+            <span className="shrink-0 inline-flex items-center gap-1.5 text-[12px] font-medium text-[#F2DFD4]">
               <ArrowPathIcon className="w-3.5 h-3.5 animate-spin" />
               Updating
             </span>
           )}
+          {ready && !lastRun && workflowStatus !== "active" && (
+            <span role="status" title="Select Run above to start" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#78E7AE]/15 px-2 py-1 text-xs font-semibold text-[#9AF3C1]">
+              <CircleCheck size={14} />Ready<span className="sr-only"> to run</span>
+            </span>
+          )}
+          {!isDraft && !isGenerating && steps.length > 0 && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {steps.some((step: any) => step.type === "webhook") && (
+                <button type="button" aria-label="Edit customer form" title="Edit customer form"
+                  onClick={() => setFormEditorId(steps.find((step: any) => step.type === "webhook")?.id || null)}
+                  className="inline-flex shrink-0 items-center gap-1.5 h-8 px-2.5 rounded-lg border border-white/20 bg-white/10 text-xs font-medium text-white hover:bg-white/20 transition cursor-pointer">
+                  <ClipboardList className="w-4 h-4 text-[#FFAD90]" />
+                  <span className="hidden sm:inline">Edit form</span>
+                </button>
+              )}
+              {onSwitchToCanvas && <button type="button" aria-label="Edit in Controller" title="Edit in Controller"
+                onClick={onSwitchToCanvas}
+                className="inline-flex shrink-0 items-center gap-1.5 h-8 px-2.5 rounded-lg border border-white/20 bg-white/10 text-xs font-medium text-white hover:bg-white/20 transition cursor-pointer">
+                <Squares2X2Icon className="w-4 h-4 text-[#FFAD90]" />
+                <span className="hidden sm:inline">Edit in Controller</span>
+              </button>}
+            </div>
+          )}
         </header>
 
+        {workflowStatus !== "active" && setup}
         {/* Steps */}
-        <ol className="px-3 sm:px-4 py-3">
+        <ol className="px-2 sm:px-3 py-1 divide-y divide-[#F0EAE4]">
           {!steps.length &&
             [0, 1, 2].map((i) => (
               <li key={i} className="flex items-center gap-3 px-2 py-3">
@@ -177,32 +242,56 @@ export function AgentStreamView({
             const summary = stepSummary(step.type, step.data || {});
             const result = states[index];
             const delivered = result?.state === "done" ? deliverySummary(step.type, result.text) : "";
-            const last = index === steps.length - 1;
+
             return (
-              <li key={step.id || index} className="group relative flex gap-3 px-2 py-2.5 rounded-xl hover:bg-[#FBF8F4]">
-                {/* The line joining one step to the next */}
-                {!last && <span className="absolute left-[25px] top-[50px] bottom-[-6px] w-px bg-[#E5DCD0]" aria-hidden />}
+              <li key={step.id || index} className="group relative flex gap-2.5 px-2 py-1.5 hover:bg-[#FCFAF8]">
+                <span aria-hidden className="hidden w-5 shrink-0 self-center font-mono text-[11px] font-medium text-[#89786B] sm:block">
+                  {String(index + 1).padStart(2, "0")}
+                </span>
                 <span
-                  className="relative shrink-0 w-9 h-9 rounded-xl flex items-center justify-center"
-                  style={{ background: `${kind.colour}14`, color: kind.colour }}
+                  className="relative shrink-0 w-8 h-8 rounded-[10px] flex items-center justify-center"
+                  style={{ background: `${kind.colour}17`, color: kind.colour, border: `1px solid ${kind.colour}20` }}
                 >
                   <Icon className="w-[18px] h-[18px]" strokeWidth={1.8} />
                 </span>
 
-                <div className="min-w-0 flex-1 pt-0.5">
+                <div className="min-w-0 flex-1 leading-4">
                   <div className="flex items-center gap-2">
-                    <span className="truncate text-[14px] font-semibold text-[#241812]">{name}</span>
-                    {name !== kind.label && <span className="shrink-0 text-[12px] text-[#A4968A]">{kind.label}</span>}
+                    <span className="truncate text-[13px] leading-[18px] font-semibold text-[#241812]">{name}</span>
+
                   </div>
-                  {summary && <p className="truncate text-[12.5px] text-[#7A6A5E] mt-0.5">{summary}</p>}
+                  {summary && <p title={summary} className="truncate text-xs leading-4 text-[#75665B]">{summary}</p>}
                   {delivered && <p className="mt-1 text-[12.5px] font-medium text-[#1F7A4D]">{delivered}</p>}
                   {result?.state === "error" && (
                     <p className="mt-1.5 rounded-lg bg-[#FDECEA] px-2.5 py-1.5 text-[12px] leading-snug text-[#B42318] line-clamp-3 break-words">
                       {result.text.replace(/^error:?\s*/i, "")}
                     </p>
                   )}
+                  {step.type === "image_generation" && (step.data?.provider || "stability") === "stability" &&
+                    result?.state === "error" && /Stability AI.*(429|insufficient credits)/i.test(result.text) &&
+                    !running && !isGenerating && workflowStatus !== "active" && (
+                    <div className="flex flex-wrap gap-2">
+                    {["Cloudflare", "Gemini"].map(provider => (
+                    <button key={provider} type="button" className="mt-2 rounded-lg border border-[#e5dcd0] px-3 py-2 text-xs font-semibold text-[#92391f]"
+                      onClick={() => {
+                        const store = useFlowStore.getState()
+                        store.updateNodeData(step.id, provider === "Cloudflare" ? { provider: "cloudflare", size: "1024x1024" } : { provider: "gemini" })
+                        store.setLastRun(null)
+                      }}>
+                      Switch to {provider} for the next run
+                    </button>
+                    ))}
+                    </div>
+                  )}
                 </div>
 
+                {name !== kind.label && !result && (
+                  <span className="hidden shrink-0 items-center gap-1.5 self-center rounded-full px-2.5 py-1 text-[11px] font-semibold sm:flex"
+                    style={{ backgroundColor: `${kind.colour}10`, color: `color-mix(in srgb, ${kind.colour} 72%, black)` }}>
+                    <span className="size-1.5 rounded-full" style={{ backgroundColor: kind.colour }} />
+                    {kind.label}
+                  </span>
+                )}
                 {result && (
                   <span
                     className="self-start mt-1 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
@@ -228,19 +317,24 @@ export function AgentStreamView({
           })}
         </ol>
 
-        {!isDraft && steps.length > 0 && onSwitchToCanvas && (
-          <footer className="flex justify-end px-5 sm:px-6 py-3 border-t border-[#EFE7DC]">
-            <button
-              type="button"
-              onClick={onSwitchToCanvas}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#E5DCD0] text-[13px] font-medium text-[#241812] hover:bg-[#F6F1EA] transition cursor-pointer"
-            >
-              <Squares2X2Icon className="w-4 h-4" />
-              Edit on canvas
-            </button>
-          </footer>
-        )}
       </section>
+      {formStep && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#24181266] p-3 sm:items-center sm:p-6" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setFormEditorId(null) }}>
+          <section role="dialog" aria-label="Edit customer form" aria-modal="true" className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#E5DCD0] bg-[#FFFDF9] p-4 shadow-2xl sm:p-6">
+            <header className="mb-4 flex items-start gap-3">
+              <div className="flex-1">
+                <h2 className="text-lg font-semibold text-[#241812]">Edit customer form</h2>
+                <p className="mt-1 text-sm leading-5 text-[#75665B]">Configure the fields people see when they open this workflow’s form.</p>
+              </div>
+              <button type="button" aria-label="Close form editor" onClick={() => setFormEditorId(null)} className="rounded-lg p-2 text-[#75665B] hover:bg-[#F1EBE3]"><XMarkIcon className="h-5 w-5" /></button>
+            </header>
+            <StepForm step={formStep} set={(changes: any) => useFlowStore.getState().updateNodeData(formStep.id, changes)} />
+            <div className="mt-5 flex justify-end border-t border-[#EFE7DC] pt-4">
+              <button type="button" onClick={() => setFormEditorId(null)} className="rounded-lg bg-[#30241E] px-4 py-2 text-sm font-semibold text-white">Done</button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

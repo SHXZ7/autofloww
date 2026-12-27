@@ -5,6 +5,7 @@ from pydantic import BaseModel, ValidationError
 from typing import List, Dict, Optional, Any, Tuple
 from dotenv import load_dotenv
 import os
+import tempfile
 import json
 import re
 import asyncio
@@ -17,14 +18,16 @@ from urllib.parse import quote_plus
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 from .models.workflow import Node, Edge, Workflow
+from .lead_forms import lead_routes
 from .prompts.workflow_prompt import (
     SYSTEM_PROMPT,
     MODIFY_SYSTEM_PROMPT,
     ALLOWED_GENERATION_NODE_TYPES,
     NODE_DATA_FIELDS,
 )
-from .core.runner import SkipSignal, run_workflow_engine
-from services.gpt import run_gpt_node, fetch_live_models
+from .core.runner import SkipSignal, build_workflow_graph, run_workflow_engine
+from services import gemini, cloudflare_ai
+from services.gpt import run_gpt_node, fetch_live_models, KNOWN_GROQ_MODELS, openai_model_id
 from fastapi.middleware.cors import CORSMiddleware
 from services.scheduler import schedule_workflow
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -76,6 +79,11 @@ async def startup_event():
             await use_in_memory_mode()
         else:
             await connect_to_mongo()
+        if os.getenv("REQUIRE_MONGODB") == "1" and db.in_memory_mode:
+            raise RuntimeError("MongoDB required for this deployment")
+
+        if not db.in_memory_mode:
+            await _restore_saved_webhooks()
 
         print("✅ AutoFlow API started successfully")
 
@@ -85,6 +93,8 @@ async def startup_event():
             await create_test_data()
 
     except Exception as e:
+        if os.getenv("REQUIRE_MONGODB") == "1":
+            raise
         print(f"⚠️ AutoFlow API started with warnings: {str(e)}")
         print("🔄 The API will continue to run with limited functionality")
 
@@ -153,6 +163,12 @@ active_workflow_runs: Dict[str, Dict[str, Any]] = {}
 # Workflows behind schedule and Gmail listener jobs, keyed by job ID.
 trigger_workflows: Dict[str, Workflow] = {}
 
+@app.get("/_internal/activity", include_in_schema=False)
+async def container_activity():
+    return {"busy": bool(scheduler.get_jobs()) or any(
+        run.get("status") == "running" for run in active_workflow_runs.values()
+    )}
+
 def _active_run_key(user_id: str, workflow_id: Optional[str]) -> str:
     return f"{user_id}:{workflow_id or 'current_canvas'}"
 
@@ -217,6 +233,24 @@ async def _register_webhook(user_id: str, flow: Workflow, node_id: str) -> str:
     except Exception as e:
         print(f"⚠️ Could not store webhook {key}: {e}")
     return key
+
+
+async def _restore_saved_webhooks():
+    """Restore status for persisted listeners without triggering any workflow."""
+    restored = 0
+    async for record in get_database().webhook_triggers.find({}):
+        key = record.get("_id")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{32}", key):
+            continue
+        if not all(record.get(field) for field in ("user_id", "workflow_id", "node_id", "flow")):
+            continue
+        webhook_triggers[key] = record
+        active_workflow_runs.setdefault(_active_run_key(record["user_id"], record["workflow_id"]), {
+            "is_active": True, "status": "active", "workflow_id": record["workflow_id"], "job_ids": [],
+        })
+        restored += 1
+    print(f"Restored {restored} persisted webhook listeners")
+    return restored
 
 
 async def _find_webhook(key: str) -> Optional[Dict[str, Any]]:
@@ -354,13 +388,16 @@ async def _run_automatically(
     start = time.time()
     run_nodes = nodes if nodes is not None else copy.deepcopy(flow.nodes)
     try:
-        result = await run_workflow_engine(run_nodes, flow.edges, user_id)
+        result = await run_workflow_engine(run_nodes, flow.edges, user_id,
+                                         sheet_scope=flow.sheet_scope or flow.workflow_id, workflow_name=flow.name)
     except Exception as e:
         result = {"error": f"Workflow execution failed: {str(e)}"}
     if gmail_subject is not None:
         if not _did_work(result):
             return result
         _publish_run(user_id, flow.workflow_id, result, "gmail", gmail_subject)
+    else:
+        _publish_run(user_id, flow.workflow_id, result, "webhook" if nodes is not None else "schedule")
     await _record_run(user_id, flow.workflow_id, flow.name or "Unnamed Workflow", run_nodes, flow.edges,
                       result, int((time.time() - start) * 1000))
     return result
@@ -377,8 +414,7 @@ def _remove_job(user_id: str, job_id: str, node_id: str) -> bool:
     gmail_trigger_state.pop(_gmail_state_key(user_id, job_id, node_id), None)
     return True
 
-# File directories - Use /tmp for cloud deployment compatibility
-BASE_DIR = "/tmp"
+BASE_DIR = tempfile.gettempdir()
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 REPORTS_DIR = os.path.join(BASE_DIR, "generated_reports")
 IMAGES_DIR = os.path.join(BASE_DIR, "generated_images")
@@ -412,6 +448,12 @@ def _frontend_base_url() -> str:
 
 
 def _build_google_oauth_flow(state: Optional[str] = None) -> Flow:
+    config = os.getenv("GOOGLE_OAUTH_CLIENT_JSON")
+    if config:
+        return Flow.from_client_config(
+            json.loads(config), scopes=GOOGLE_OAUTH_SCOPES, state=state,
+            redirect_uri=_google_oauth_redirect_uri(),
+        )
     return Flow.from_client_secrets_file(
         _google_oauth_credentials_path(),
         scopes=GOOGLE_OAUTH_SCOPES,
@@ -527,8 +569,29 @@ def _extract_json_from_llm_output(raw_output: str) -> dict:
     raise HTTPException(status_code=422, detail="Model output did not contain a valid JSON object")
 
 
+def _validate_runnable_graph(workflow: Workflow) -> None:
+    try:
+        build_workflow_graph(workflow.nodes, workflow.edges)
+        for node in workflow.nodes:
+            if node.type == "schedule":
+                try:
+                    CronTrigger.from_crontab(str(node.data.get("cron", "*/1 * * * *")))
+                except ValueError as exc:
+                    raise ValueError(f"Invalid schedule for {node.id}: {exc}") from exc
+            elif node.type == "gmail_trigger":
+                try:
+                    interval = int(node.data.get("poll_interval", 1))
+                    if interval < 1:
+                        raise ValueError
+                except (ValueError, TypeError, OverflowError) as exc:
+                    raise ValueError(f"Invalid Gmail polling interval for {node.id}. Use a positive number of minutes.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _validate_generated_workflow_rules(workflow: Workflow) -> None:
     """Apply additional strict generation-time business rules."""
+    _validate_runnable_graph(workflow)
     node_ids = {node.id for node in workflow.nodes}
 
     for node in workflow.nodes:
@@ -582,6 +645,7 @@ async def _generate_valid_workflow_with_retries(
     model: str,
     max_retries: int,
     system_prompt: str = SYSTEM_PROMPT,
+    provider_keys=None,
 ) -> Tuple[Workflow, list]:
     """Generate a workflow using the LLM with retry on invalid output."""
     attempts = max(1, min(max_retries, 5))
@@ -598,9 +662,12 @@ async def _generate_valid_workflow_with_retries(
                 f"Output:"
             )
 
-        llm_output = await run_gpt_node(llm_prompt, model, max_tokens=3500, temperature=0.1)
+        llm_output = await run_gpt_node(llm_prompt, model, max_tokens=3500, temperature=0.1,
+                                        **(provider_keys or {}))
 
         if isinstance(llm_output, str) and llm_output.startswith("Error:"):
+            if gemini.is_gemini(model):
+                raise HTTPException(502, llm_output)
             last_error = llm_output
             continue
 
@@ -608,6 +675,11 @@ async def _generate_valid_workflow_with_retries(
             generated_json = _extract_json_from_llm_output(llm_output)
             workflow = _validate_workflow_payload(generated_json)
             _validate_generated_workflow_rules(workflow)
+            if system_prompt == SYSTEM_PROMPT and (gemini.is_gemini(model) or model in KNOWN_GROQ_MODELS
+                                                   or openai_model_id(model) or model.startswith("anthropic/")):
+                for step in workflow.nodes:
+                    if step.type in {"gpt", "gemini", "claude", "llama", "mistral"}:
+                        step.data["model"] = model
 
             # Smart Auto-Inference for gmail_trigger queries if LLM left it blank:
             req_lower = request_text.lower()
@@ -630,13 +702,22 @@ async def _generate_valid_workflow_with_retries(
             # Strip fields that AutoFlow already handles via Settings and auto-discovery/creation
             auto_keys = {
                 "database_id", "spreadsheet_id", "base_id", "api_key", "token",
-                "notion_token", "title", "content", "range", "values", "table_name", "fields", "channel"
+                "notion_token", "title", "content", "range", "values", "table_name", "fields", "channel",
+                "webhook_url", "password", "secret", "authorization", "headers", "file_path", "path"
             }
             cleaned_inputs = []
-            for item in raw_inputs:
-                fields = [f for f in item.get("fields", []) if f.get("key") not in auto_keys]
+            steps = {node.id: node.type for node in workflow.nodes}
+            for item in raw_inputs if isinstance(raw_inputs, list) else []:
+                if not isinstance(item, dict) or not isinstance(item.get("fields"), list):
+                    continue
+                node_id = item.get("nodeId") or item.get("node_id")
+                if not isinstance(node_id, str) or node_id not in steps:
+                    continue
+                allowed = NODE_DATA_FIELDS.get(steps[node_id], set()) - auto_keys
+                fields = [field for field in item["fields"] if isinstance(field, dict)
+                          and isinstance(field.get("key"), str) and field["key"] in allowed]
                 if fields:
-                    cleaned_inputs.append({**item, "fields": fields})
+                    cleaned_inputs.append({**item, "nodeId": node_id, "fields": fields})
             return workflow, cleaned_inputs
         except HTTPException as exc:
             last_error = str(exc.detail)
@@ -658,6 +739,92 @@ async def get_models():
     return await fetch_live_models()
 
 
+async def _gemini_key(user_id):
+    manager = await get_user_api_manager(user_id)
+    return await manager.get_gemini_key()
+
+
+class ModelPreferences(BaseModel):
+    openai: bool = False
+    anthropic: bool = False
+
+
+@app.get("/api/user/model-preferences")
+async def model_preferences(user_id: str = Depends(get_current_user)):
+    user = await get_user_by_id(user_id)
+    return ModelPreferences(**((user or {}).get("model_preferences") or {}))
+
+
+@app.put("/api/user/model-preferences")
+async def save_model_preferences(prefs: ModelPreferences, user_id: str = Depends(get_current_user)):
+    if not await update_user(user_id, {"model_preferences": prefs.dict()}):
+        raise HTTPException(500, "Unable to save model preferences")
+    return prefs
+
+
+@app.get("/api/user/models")
+async def user_models(user_id: str = Depends(get_current_user)):
+    manager = await get_user_api_manager(user_id)
+    prefs = await model_preferences(user_id)
+    return await fetch_live_models(
+        groq_key=await manager.get_groq_key(),
+        gemini_key=await manager.get_gemini_key(), use_server_gemini=False,
+        user_openai_key=await manager.get_openai_key() if prefs.openai else None,
+        anthropic_key=await manager.get_anthropic_key() if prefs.anthropic else None,
+    )
+
+
+async def _generation_keys(user_id, model):
+    manager = await get_user_api_manager(user_id)
+    if gemini.is_gemini(model):
+        return {"gemini_api_key": await manager.get_gemini_key(), "allow_server_keys": False}
+    if openai_model_id(model) or model.startswith("anthropic/"):
+        prefs = await model_preferences(user_id)
+        if prefs.openai and openai_model_id(model):
+            key = await manager.get_openai_key()
+            if key:
+                return {"openai_api_key": key, "allow_server_keys": False}
+        if prefs.anthropic and model.startswith("anthropic/"):
+            key = await manager.get_anthropic_key()
+            if key:
+                return {"anthropic_api_key": key, "allow_server_keys": False}
+        raise HTTPException(400, "Enable this provider and configure its API key in Settings.")
+    return {"groq_api_key": await manager.get_groq_key()}
+
+
+@app.post("/api/voice/transcribe")
+async def transcribe_voice(request: Request, user_id: str = Depends(get_current_user)):
+    import io
+    import wave
+
+    if request.headers.get("content-type") != "audio/wav":
+        raise HTTPException(415, "Expected WAV audio.")
+    audio = bytearray()
+    async for chunk in request.stream():
+        if len(audio) + len(chunk) > 2_000_000:
+            raise HTTPException(413, "Record up to one minute at a time.")
+        audio.extend(chunk)
+    try:
+        with wave.open(io.BytesIO(audio), "rb") as clip:
+            if (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) != (1, 2, 16000):
+                raise ValueError
+            count = clip.getnframes()
+            if not 0 < count <= 960000 or len(clip.readframes(count)) != count * 2:
+                raise ValueError
+            samples = bytes(audio)
+    except (wave.Error, EOFError, ValueError):
+        raise HTTPException(400, "Invalid recording. Try again.")
+    key = await _gemini_key(user_id)
+    if not key:
+        raise HTTPException(503, "Add a Gemini key in Settings > API keys or configure GEMINI_API_KEY.")
+    text = await gemini.transcribe(key, samples)
+    if text.startswith("Error:"):
+        raise HTTPException(502, text)
+    if text == "[SILENCE]":
+        raise HTTPException(422, "No speech detected. Try again.")
+    return {"text": text}
+
+
 @app.post("/workflows/generate")
 async def generate_workflow_from_prompt(
     payload: WorkflowGenerateRequest,
@@ -671,6 +838,7 @@ async def generate_workflow_from_prompt(
     workflow, required_inputs = await _generate_valid_workflow_with_retries(
         request_text=request_text,
         model=payload.model,
+        provider_keys=await _generation_keys(current_user_id, payload.model),
         max_retries=payload.max_retries,
     )
 
@@ -709,6 +877,7 @@ async def modify_workflow_from_prompt(
     workflow, required_inputs = await _generate_valid_workflow_with_retries(
         request_text=request_text,
         model=payload.model,
+        provider_keys=await _generation_keys(current_user_id, payload.model),
         max_retries=payload.max_retries,
         system_prompt=MODIFY_SYSTEM_PROMPT,
     )
@@ -838,6 +1007,26 @@ def run_gmail_listener_job(workflow_id: str, node_id: str, user_id: str):
     except Exception as e:
         print(f"❌ Gmail listener dispatch error for workflow {workflow_id}: {str(e)}")
 
+def _draft_scope(payload):
+    canvas = payload.get("canvas_activity_id")
+    if isinstance(canvas, str) and re.fullmatch(r"[A-Za-z0-9_-]{12,64}", canvas):
+        return "draft:" + canvas
+    return None
+
+
+async def _sheet_scope(flow, payload, user_id):
+    if not flow.workflow_id:
+        return _draft_scope(payload) or "draft:" + uuid.uuid4().hex
+    if not any(node.type == "google_sheets" for node in flow.nodes):
+        return flow.workflow_id
+    # Preserve the original destination after a draft is saved and reopened.
+    query = {"_id": flow.workflow_id, "user_id": user_id}
+    if not db.in_memory_mode:
+        query = {key: ObjectId(value) for key, value in query.items()}
+    saved = await get_database().workflows.find_one(query)
+    return (saved or {}).get("sheet_scope") or flow.workflow_id
+
+
 @app.post("/workflows/save")
 async def save_user_workflow(
     workflow_data: dict,
@@ -850,7 +1039,8 @@ async def save_user_workflow(
         nodes = [node.dict() for node in validated_workflow.nodes]
         edges = [edge.dict() for edge in validated_workflow.edges]
 
-        workflow_id = await save_workflow(current_user_id, workflow_name, nodes, edges)
+        workflow_id = await save_workflow(current_user_id, workflow_name, nodes, edges,
+                                          sheet_scope=_draft_scope(workflow_data))
 
         return {
             "message": "Workflow saved successfully",
@@ -925,6 +1115,7 @@ async def delete_user_workflow(
             for job, _, _, node_id in _user_jobs(current_user_id, workflow_id):
                 _remove_job(current_user_id, job.id, node_id)
             await _remove_webhooks(current_user_id, workflow_id)
+            await get_database().lead_submissions.delete_many({"user_id": current_user_id, "workflow_id": workflow_id})
             # Update user workflow count
             try:
                 user = await get_user_by_id(current_user_id)
@@ -958,6 +1149,8 @@ async def permanently_delete_workflow(
         success = await hard_delete_workflow(workflow_id, current_user_id)
 
         if success:
+            await _remove_webhooks(current_user_id, workflow_id)
+            await get_database().lead_submissions.delete_many({"user_id": current_user_id, "workflow_id": workflow_id})
             return {"message": "Workflow permanently deleted"}
         else:
             return {"error": "Workflow not found or delete failed"}
@@ -970,6 +1163,8 @@ async def permanently_delete_workflow(
 async def run_workflow(flow_data: dict, current_user_id: str = Depends(get_current_user)):
     """Execute workflow with user tracking, active run locking, and history saving"""
     flow = _validate_workflow_payload(_sanitize_workflow_payload(flow_data))
+    _validate_runnable_graph(flow)
+    flow.sheet_scope = await _sheet_scope(flow, flow_data, current_user_id)
     wf_key = _active_run_key(current_user_id, flow.workflow_id)
 
     # Check if this workflow is already active or running
@@ -1114,7 +1309,8 @@ async def run_workflow(flow_data: dict, current_user_id: str = Depends(get_curre
     start_time = time.time()
     try:
         # Run a copy: the registered triggers keep the workflow as it was saved
-        result = await run_workflow_engine(copy.deepcopy(flow.nodes), flow.edges, current_user_id)
+        result = await run_workflow_engine(copy.deepcopy(flow.nodes), flow.edges, current_user_id,
+                                           sheet_scope=flow.sheet_scope, workflow_name=flow.name)
         print(f"Workflow execution result: {result}")
     except Exception as e:
         print(f"Workflow execution error: {str(e)}")
@@ -1142,7 +1338,7 @@ async def run_workflow(flow_data: dict, current_user_id: str = Depends(get_curre
     if gmail_subjects and gmail_subject is None and gmail_activity.get("gmail_check", {}).get("status") == "found":
         _track_gmail_check(current_user_id, flow.workflow_id, "no_new")
     last_run = None
-    if not has_gmail_trigger or _did_work(result):
+    if not (has_gmail_trigger or has_webhook) or _did_work(result):
         last_run = _publish_run(
             current_user_id, flow.workflow_id, result, "manual", gmail_subject or "",
         )
@@ -1169,9 +1365,11 @@ async def run_workflow(flow_data: dict, current_user_id: str = Depends(get_curre
 
 
 @app.get("/executions")
-async def get_executions(current_user_id: str = Depends(get_current_user)):
+async def get_executions(current_user_id: str = Depends(get_current_user), workflow_id: Optional[str] = None):
     """Get workflow execution history for the current user"""
     try:
+        if workflow_id:
+            return await get_execution_history(current_user_id, limit=1, workflow_id=workflow_id)
         executions = await get_execution_history(current_user_id)
         return executions
     except Exception as e:
@@ -1199,6 +1397,10 @@ async def trigger_webhook_workflow(key: str, request: Request):
     except Exception:
         payload = (await request.body()).decode("utf-8", errors="replace")
 
+    return await _deliver_webhook(record, payload)
+
+
+async def _deliver_webhook(record, payload):
     flow = Workflow(**record["flow"])
     nodes = copy.deepcopy(flow.nodes)
     for node in nodes:
@@ -1208,6 +1410,9 @@ async def trigger_webhook_workflow(key: str, request: Request):
 
     failed = bool(result.get("error")) or any(isinstance(v, str) and v.lower().startswith("error") for v in result.values())
     return {"message": "Workflow ran", "status": "failed" if failed else "success"}
+
+
+app.include_router(lead_routes(webhook_triggers, _deliver_webhook))
 
 
 class StatsRequest(BaseModel):
@@ -1823,7 +2028,7 @@ async def start_google_oauth(current_user_id: str = Depends(get_current_user)):
     """Generate Google OAuth consent URL for one-click account connection."""
     try:
         credentials_path = _google_oauth_credentials_path()
-        if not os.path.exists(credentials_path):
+        if not os.getenv("GOOGLE_OAUTH_CLIENT_JSON") and not os.path.exists(credentials_path):
             raise HTTPException(
                 status_code=500,
                 detail="Google OAuth is not configured on server (credentials.json missing).",
@@ -1934,9 +2139,10 @@ async def get_user_api_keys(current_user_id: str = Depends(get_current_user)):
         # Return masked API keys
         masked_keys = {}
         service_keys = [
-            "openai", "groq", "openrouter", "google", "google_token_json", "discord", "github",
+            "openai", "anthropic", "groq", "gemini", "openrouter", "google", "google_token_json", "discord", "github",
             "gmail_token_json",
             "whatsapp_token", "whatsapp_phone_number_id", "whatsapp_sender_number", "stability",
+            "cloudflare_api_token", "cloudflare_account_id",
             "twitter_api_key", "twitter_api_secret", "twitter_access_token",
             "twitter_access_secret", "linkedin_token", "instagram_token",
             "notion_token", "slack_token", "airtable_token"
@@ -1954,13 +2160,34 @@ async def get_user_api_keys(current_user_id: str = Depends(get_current_user)):
                     "isActive": False
                 }
 
-        return {"apiKeys": masked_keys}
+        # Image steps may also use a local development key. Never send key values.
+        manager = await get_user_api_manager(current_user_id)
+        return {"apiKeys": masked_keys, "imageProviders": {
+            "cloudflare": bool(await manager.get_cloudflare_credentials()),
+            "stability": bool(await manager.get_stability_key()),
+            "gemini": bool(await manager.get_gemini_key()),
+        }}
 
     except HTTPException:
         raise
     except Exception as e:
         print(f"❌ Get API keys error: {str(e)}")
         raise HTTPException(status_code=500, detail="Failed to get API keys")
+
+@app.post("/api/user/cloudflare/test")
+async def test_cloudflare_connection(values: dict, current_user_id: str = Depends(get_current_user)):
+    manager = await get_user_api_manager(current_user_id)
+    if values.get("cloudflare_account_id") or values.get("cloudflare_api_token"):
+        account = values.get("cloudflare_account_id") or await manager.get_api_key("cloudflare_account_id")
+        token = values.get("cloudflare_api_token") or await manager.get_api_key("cloudflare_api_token")
+    else:
+        account, token = await manager.get_cloudflare_credentials() or (None, None)
+    try:
+        await cloudflare_ai.request_ai(account, token)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    return {"connected": True}
+
 
 @app.put("/api/user/api-keys")
 async def update_user_api_keys(
@@ -1978,9 +2205,10 @@ async def update_user_api_keys(
         updated_api_keys = {}
 
         service_keys = [
-            "openai", "groq", "openrouter", "google", "google_token_json", "discord", "github",
+            "openai", "anthropic", "groq", "gemini", "openrouter", "google", "google_token_json", "discord", "github",
             "gmail_token_json",
             "whatsapp_token", "whatsapp_phone_number_id", "whatsapp_sender_number", "stability",
+            "cloudflare_api_token", "cloudflare_account_id",
             "twitter_api_key", "twitter_api_secret", "twitter_access_token",
             "twitter_access_secret", "linkedin_token", "instagram_token",
             "notion_token", "slack_token", "airtable_token"
@@ -1999,6 +2227,13 @@ async def update_user_api_keys(
                 elif service in current_api_keys:
                     # Keep existing key if masked placeholder is sent
                     updated_api_keys[service] = current_api_keys[service]
+
+        if "cloudflare_account_id" in updated_api_keys or "cloudflare_api_token" in updated_api_keys:
+            if not all(updated_api_keys.get(k) for k in ("cloudflare_account_id", "cloudflare_api_token")):
+                raise HTTPException(status_code=400, detail="Cloudflare needs both an account ID and an API token.")
+            account = api_keys["cloudflare_account_id"]["key"]
+            if account and account != "•" * 20 and not re.fullmatch(r"[0-9a-fA-F]{32}", account):
+                raise HTTPException(status_code=400, detail="Enter the 32-character Cloudflare account ID.")
 
         # Update user with new API keys
         success = await update_user(current_user_id, {"api_keys": updated_api_keys})
@@ -2092,52 +2327,3 @@ async def get_decrypted_api_key(
     except Exception as e:
         print(f"❌ Decrypt API key error: {str(e)}")
         raise HTTPException(status_code=500, detail="Failed to decrypt API key")
-
-
-@app.get("/api/models")
-@app.get("/models")
-async def get_available_models():
-    """Returns dynamic available models from Groq and OpenAI."""
-    try:
-        data = await fetch_live_models()
-        return data
-    except Exception as e:
-        print(f"Error fetching live models: {e}")
-        return {
-            "current_model": "openai/gpt-oss-120b",
-            "models": [
-                {
-                    "id": "openai/gpt-oss-120b",
-                    "name": "GPT-OSS 120B (High Capacity)",
-                    "provider": "Groq",
-                    "context_window": 131072,
-                    "context_label": "128k ctx",
-                    "is_default": True
-                },
-                {
-                    "id": "openai/gpt-oss-20b",
-                    "name": "GPT-OSS 20B (Fast)",
-                    "provider": "Groq",
-                    "context_window": 131072,
-                    "context_label": "128k ctx",
-                    "is_default": False
-                },
-                {
-                    "id": "qwen/qwen3.8-27b",
-                    "name": "Qwen 3.8 27B (Multilingual)",
-                    "provider": "Groq",
-                    "context_window": 131072,
-                    "context_label": "128k ctx",
-                    "is_default": False
-                },
-                {
-                    "id": "allam-2-7b",
-                    "name": "Allam 2 7B",
-                    "provider": "Groq",
-                    "context_window": 4096,
-                    "context_label": "4k ctx",
-                    "is_default": False
-                }
-            ]
-        }
-

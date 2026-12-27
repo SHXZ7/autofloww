@@ -1,0 +1,6 @@
+/* Keep the hero behind the fixed navigation during touchpad overscroll. */
+html:has(.af-homepage),
+html.light body:has(.af-homepage) {
+  overscroll-behavior: none;
+  background-color: #0E0908;
+}

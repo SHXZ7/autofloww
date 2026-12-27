@@ -3,7 +3,7 @@ from typing import Optional, Dict, Any, List
 from bson import ObjectId
 from .connection import get_database, db
 
-async def save_workflow(user_id: str, workflow_name: str, nodes: List[Dict], edges: List[Dict]) -> str:
+async def save_workflow(user_id: str, workflow_name: str, nodes: List[Dict], edges: List[Dict], *, sheet_scope=None) -> str:
     """Save a workflow to MongoDB"""
     try:
         database = get_database()
@@ -19,6 +19,7 @@ async def save_workflow(user_id: str, workflow_name: str, nodes: List[Dict], edg
             "user_id": user_object_id,
             "name": workflow_name,
             "nodes": nodes,
+            "sheet_scope": sheet_scope,
             "edges": edges,
             "created_at": datetime.utcnow(),
             "updated_at": datetime.utcnow(),
@@ -237,7 +238,7 @@ async def save_execution_history(
         raise
 
 
-async def get_execution_history(user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+async def get_execution_history(user_id: str, limit: int = 50, workflow_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Get execution history for a user, newest first"""
     try:
         database = get_database()
@@ -248,6 +249,8 @@ async def get_execution_history(user_id: str, limit: int = 50) -> List[Dict[str,
         else:
             query = {"user_id": ObjectId(user_id)}
 
+        if workflow_id:
+            query["workflow_id"] = workflow_id if db.in_memory_mode else ObjectId(workflow_id)
         cursor = executions_collection.find(query).sort("created_at", -1).limit(limit)
 
         executions = []

@@ -1,4 +1,7 @@
 from __future__ import print_function
+import hashlib
+import re
+import threading
 import os
 import json
 from typing import List, Any, Optional, Dict
@@ -50,10 +53,10 @@ def _sheets_range(range_name: Optional[str]) -> str:
     return target
 
 
-def _ensure_leads_tab(spreadsheets, spreadsheet_id: str) -> None:
+def _ensure_tab(spreadsheets, spreadsheet_id: str, tab: str) -> None:
     def tab_exists():
         metadata = spreadsheets.get(spreadsheetId=spreadsheet_id, fields="sheets(properties(title))").execute()
-        return any(sheet["properties"]["title"] == "Leads" for sheet in metadata.get("sheets", []))
+        return any(sheet["properties"]["title"] == tab for sheet in metadata.get("sheets", []))
 
     if tab_exists():
         return
@@ -61,7 +64,7 @@ def _ensure_leads_tab(spreadsheets, spreadsheet_id: str) -> None:
         spreadsheets.batchUpdate(
             spreadsheetId=spreadsheet_id,
             body={"requests": [{"addSheet": {"properties": {
-                "title": "Leads", "gridProperties": {"frozenRowCount": 1},
+                "title": tab, "gridProperties": {"frozenRowCount": 1},
             }}}]},
         ).execute()
     except HttpError as error:
@@ -69,15 +72,55 @@ def _ensure_leads_tab(spreadsheets, spreadsheet_id: str) -> None:
             raise
 
 
-def write_to_sheet(
+def read_from_sheet(spreadsheet_id=None, range_name=None, token_json=None):
+    return _sheet_request(spreadsheet_id, range_name, None, token_json, reading=True)
+
+
+# Serialize first writes within this worker, including header initialization.
+_sheet_locks = [threading.Lock() for _ in range(64)]
+
+
+def write_to_sheet(spreadsheet_id=None, range_name=None, values=None, token_json=None,
+                   *, lead_log=False, structured=False, user_id=None, workflow_id=None, workflow_name=None):
+    scope = hashlib.sha256(json.dumps([user_id, workflow_id]).encode()).hexdigest() if workflow_id else None
+    with _sheet_locks[hash(scope or spreadsheet_id) % len(_sheet_locks)]:
+        return _sheet_request(spreadsheet_id, range_name, values, token_json,
+                              lead_log=lead_log, structured=structured,
+                              scope=scope, workflow_name=workflow_name)
+
+
+def _workflow_file(creds, scope, name):
+    """Drive appProperties survive renames and are private to the OAuth application."""
+    files = build("drive", "v3", credentials=creds).files()
+    mime = "application/vnd.google-apps.spreadsheet"
+    if scope:
+        result = files.list(
+            q=f"trashed=false and mimeType='{mime}' and appProperties has {{ key='autoflowWorkflow' and value='{scope}' }}",
+            spaces="drive", fields="files(id),nextPageToken,incompleteSearch", pageSize=2,
+        ).execute()
+        matches = result.get("files", [])
+        if len(matches) > 1 or result.get("nextPageToken") or result.get("incompleteSearch"):
+            raise ValueError("Cannot identify a unique workflow spreadsheet. Set the spreadsheet ID explicitly.")
+        if matches:
+            return matches[0]["id"]
+    metadata = {"name": "AutoFlow - " + ((name or "").strip() or "Workflow"), "mimeType": mime}
+    if scope:
+        metadata["appProperties"] = {"autoflowWorkflow": scope}
+    return files.create(body=metadata, fields="id").execute()["id"]
+
+
+def _sheet_request(
     spreadsheet_id: Optional[str] = None,
     range_name: Optional[str] = None,
     values: Optional[List[List[Any]]] = None,
     token_json: Optional[str] = None,
     *,
     lead_log: bool = False,
+    structured: bool = False,
+    reading: bool = False,
+    scope=None, workflow_name=None,
 ) -> str:
-    """Write data to Google Sheets with automatic discovery, creation, and row appending."""
+    """Resolve credentials and target for a Sheets operation."""
     if not GOOGLE_AVAILABLE:
         return "Error: Google Sheets API not available. Install with: pip install google-api-python-client google-auth google-auth-oauthlib"
     
@@ -158,54 +201,37 @@ def write_to_sheet(
             not (range_name or "").strip() or target_range in {"Leads", "'Leads'!A1", "'Leads'!A1:F", "'Leads'!A1:Z"}
         )
 
-        # 1. AUTO-DISCOVERY: Check for an existing 'AutoFlow' spreadsheet via Drive
-        if not target_id:
-            print("🔍 No spreadsheet ID provided; searching for existing AutoFlow spreadsheet in Google Drive...")
-            try:
-                drive_service = build('drive', 'v3', credentials=creds)
-                query = "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false and name contains 'AutoFlow'"
-                drive_res = drive_service.files().list(
-                    q=query,
-                    spaces='drive',
-                    fields='files(id, name, webViewLink)',
-                    pageSize=5
-                ).execute()
-                drive_files = drive_res.get('files', [])
-                if drive_files:
-                    target_id = drive_files[0]['id']
-                    found_name = drive_files[0].get('name', 'AutoFlow Automations')
-                    print(f"✨ Auto-discovered existing Google Sheet: '{found_name}' (ID: {target_id})")
-            except Exception as drive_err:
-                print(f"ℹ️ Drive search notice: {drive_err}")
+        if reading:
+            if not target_id:
+                return "Error: Select a source spreadsheet ID before reading data."
+            rows = service.spreadsheets().values().get(
+                spreadsheetId=target_id, range=target_range
+            ).execute().get("values", [])
+            if not rows or not any(any(str(cell).strip() for cell in row) for row in rows):
+                return "Error: No source data in the selected spreadsheet range."
+            text = json.dumps(rows, ensure_ascii=False)
+            if len(text) > 60000:
+                return "Error: Select a smaller spreadsheet range (up to 60,000 characters)."
+            return text
 
-        # 2. AUTO-CREATION: If no existing spreadsheet, create 'AutoFlow Automations'
-        if not target_id:
-            print("✨ Creating new 'AutoFlow Automations' Google Sheet automatically...")
-            new_sheet_body = {
-                'properties': {
-                    'title': 'AutoFlow Automations'
-                },
-                'sheets': [
-                    {
-                        'properties': {
-                            'title': 'Leads' if use_leads_tab else 'Sheet1',
-                            'gridProperties': {
-                                'frozenRowCount': 1
-                            }
-                        }
-                    }
-                ]
-            }
-            new_sheet = service.spreadsheets().create(body=new_sheet_body).execute()
-            target_id = new_sheet['spreadsheetId']
-            created_url = new_sheet.get('spreadsheetUrl', f"https://docs.google.com/spreadsheets/d/{target_id}")
-            print(f"✅ Created new Google Sheet: {created_url}")
+        tab_name, _, cells = target_range.rpartition("!")
+        tab_name = tab_name.strip("'").replace("''", "'")
+        automatic = not target_id
+        if automatic:
+            target_id = _workflow_file(creds, scope, workflow_name)
+            # A single manual row contains data, not headings.
+            if not structured and not lead_log and len(values) == 1:
+                values = [[f"Column {n + 1}" for n in range(len(values[0]))], *values]
+                structured = True
 
         spreadsheet_url = f"https://docs.google.com/spreadsheets/d/{target_id}"
 
         if use_leads_tab:
-            _ensure_leads_tab(service.spreadsheets(), target_id)
+            _ensure_tab(service.spreadsheets(), target_id, "Leads")
             target_range = "'Leads'!A1:F"
+
+        elif tab_name and (automatic or structured or lead_log):
+            _ensure_tab(service.spreadsheets(), target_id, tab_name)
 
         # An A1 anchor still looks across the table when checking existing rows.
         table_range = f"{target_range}:Z" if target_range == "A1" or target_range.endswith("!A1") else target_range
@@ -219,7 +245,7 @@ def write_to_sheet(
             ).execute()
             existing_rows = head_res.get('values', [])
         except Exception as head_err:
-            if lead_log:
+            if lead_log or structured:
                 raise
             print(f"Notice reading existing data: {head_err}")
 
@@ -228,15 +254,32 @@ def write_to_sheet(
             actual = [str(cell).strip().casefold() for cell in existing_rows[0]]
             if expected != actual:
                 return "Error: The destination headers do not match the lead columns. Use an empty Leads tab or the headers Name, Email, Company, Interest, Score, Reasoning."
-        elif use_leads_tab:
-            # Set a fixed header row so concurrent first submissions cannot append it twice.
-            service.spreadsheets().values().update(
-                spreadsheetId=target_id,
-                range="'Leads'!A1:F1",
-                valueInputOption="RAW",
-                body={"values": [values[0]]},
-            ).execute()
-            existing_rows = [values[0]]
+        if (structured or lead_log) and len(values) > 1:
+            keys = [str(cell).strip().casefold().replace("_", " ") for cell in values[0]]
+            if not keys or not all(keys) or len(set(keys)) != len(keys) or any(len(row) > len(keys) for row in values[1:]):
+                return "Error: Provide a unique, non-empty heading for each data column."
+            if not existing_rows:
+                # Write headings at the start of the requested range before appending data.
+                anchor = cells.split(":")[0] or "A1"
+                if re.fullmatch(r"[A-Za-z]+", anchor):
+                    anchor += "1"
+                header_range = (_quote_sheet_tab(tab_name) + "!" if tab_name else "") + anchor
+                service.spreadsheets().values().update(
+                    spreadsheetId=target_id, range=header_range,
+                    valueInputOption="RAW", body={"values": [values[0]]},
+                ).execute()
+                existing_rows = [values[0]]
+
+        if structured and existing_rows and len(values) > 1:
+            def column_key(value):
+                return str(value).strip().lower().replace("_", " ")
+
+            incoming = [column_key(cell) for cell in values[0]]
+            current = [column_key(cell) for cell in existing_rows[0]]
+            if len(set(incoming)) != len(incoming) or sorted(current) != sorted(incoming):
+                return "Error: Destination columns differ. Choose an empty tab or match these headers: " + ", ".join(map(str, values[0]))
+            order = [incoming.index(key) for key in current]
+            values = [existing_rows[0], *[[row[i] if i < len(row) else "" for i in order] for row in values[1:]]]
 
         existing_headers = [existing_rows[0]] if existing_rows else []
 
@@ -246,7 +289,7 @@ def write_to_sheet(
             # skip the header row so we append clean data only
             first_row_strings = [str(x).strip().lower() for x in values[0]]
             existing_strings = [str(x).strip().lower() for x in existing_headers[0]]
-            if first_row_strings == existing_strings or any(k in first_row_strings for k in ["from", "vendor", "invoice", "date", "total", "amount", "subject", "message id"]):
+            if first_row_strings == existing_strings:
                 rows_to_append = values[1:]
         elif existing_headers and len(values) == 1:
             first_row_strings = [str(x).strip().lower() for x in values[0]]
@@ -270,21 +313,30 @@ def write_to_sheet(
                     if len(r) > id_col_idx and str(r[id_col_idx]).strip():
                         existing_ids.add(str(r[id_col_idx]).strip())
 
+            def signature(row):
+                cells = [str(cell).strip() for cell in row]
+                while cells and not cells[-1]:
+                    cells.pop()
+                return tuple(cells)
+
             existing_signatures = {
-                tuple(str(cell).strip() for cell in r)
+                signature(r)
                 for r in existing_rows
                 if r
             }
 
             clean_rows = []
             for row in rows_to_append:
-                row_sig = tuple(str(cell).strip() for cell in row)
+                row_sig = signature(row)
                 if row_sig in existing_signatures:
                     continue
                 if id_col_idx is not None and len(row) > id_col_idx:
                     row_id = str(row[id_col_idx]).strip()
                     if row_id and row_id in existing_ids:
                         continue
+                    if row_id:
+                        existing_ids.add(row_id)
+                existing_signatures.add(row_sig)
                 clean_rows.append(row)
 
             if not clean_rows:
@@ -300,19 +352,21 @@ def write_to_sheet(
         append_result = service.spreadsheets().values().append(
             spreadsheetId=target_id,
             range=target_range,
-            valueInputOption='RAW' if lead_log else 'USER_ENTERED',
+            valueInputOption='RAW' if lead_log or structured else 'USER_ENTERED',
             insertDataOption='INSERT_ROWS',
             body={'values': rows_to_append}
         ).execute()
 
         updates = append_result.get('updates', {})
-        updated_rows = updates.get('updatedRows', len(rows_to_append))
+        updated_rows = updates.get('updatedRows', 0)
+        if not updated_rows:
+            return 'Error: Google Sheets did not confirm any rows were written.'
         print(f"✅ Successfully appended {updated_rows} row(s) to Google Sheet: {spreadsheet_url}")
 
         return f"Google Sheets updated successfully. Appended {updated_rows} row(s) to spreadsheet: {spreadsheet_url}"
         
     except Exception as e:
-        error_msg = f"Error: Google Sheets write failed: {str(e)}"
+        error_msg = f"Error: Google Sheets {'read' if reading else 'write'} failed: {str(e)}"
         print(f"❌ {error_msg}")
         return error_msg
 

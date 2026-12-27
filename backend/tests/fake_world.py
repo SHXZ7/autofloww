@@ -75,17 +75,35 @@ class FakeWorld:
             self.calls.append((host, f"{method} {path}", body))
             return httpx.Response(status, json=data)
 
+        reply = AI_REPLY
+        if host in ("api.groq.com", "api.openai.com") and isinstance(body, dict) and body.get("messages"):
+            prompt = body["messages"][0]["content"]
+            if "Extract one invoice." in prompt:
+                reply = json.dumps({"vendor": "Acme", "invoice_number": "77", "currency": "USD", "total": 300})
+            if "Score the submitted lead" in prompt:
+                reply = json.dumps({"score": 10, "reasoning": "Contact details only", "qualification": "Review"})
+        if host == "generativelanguage.googleapis.com" and path.endswith(":generateContent"):
+            if "flash-image:" in path:
+                if request.headers.get("x-goog-api-key") != "fake-google-key":
+                    return ok({}, 403)
+                image = {"mimeType": "image/png", "data": base64.b64encode(PNG).decode()}
+                return ok({"candidates": [{"content": {"parts": [{"inlineData": image}]}}]})
+            return ok({"candidates": [{"content": {"parts": [{"text": AI_REPLY}]}}]})
         if host == "api.groq.com":
             if path.endswith("/models"):
                 return ok({"data": [{"id": "openai/gpt-oss-120b"}, {"id": "qwen/qwen3.8-27b"}]})
-            return ok({"choices": [{"message": {"content": AI_REPLY}}]})
+            return ok({"choices": [{"message": {"content": reply}}]})
         if host == "api.openai.com" and "images" in path:
             return ok({"data": [{"url": "https://images.example.test/picture.png"}]})
         if host == "api.openai.com":
-            return ok({"choices": [{"message": {"content": AI_REPLY}}]})
+            return ok({"choices": [{"message": {"content": reply}}]})
         if host == "images.example.test":
             self.calls.append((host, f"{method} {path}", None))
             return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
+        if host == "api.cloudflare.com":
+            if path.endswith("/models/search"):
+                return ok({"success": True, "result": []})
+            return ok({"success": True, "result": {"image": base64.b64encode(PNG).decode()}})
         if host == "api.stability.ai":
             return ok({"artifacts": [{"base64": base64.b64encode(PNG).decode()}]})
         if host == "api.notion.com":
@@ -100,6 +118,8 @@ class FakeWorld:
             if path.endswith("/tables"):
                 return ok({"tables": [{"name": "Leads"}]})
             return ok({"id": "rec1"})
+        if host == "api.linkedin.com":
+            return ok({"sub": "member1"} if path.endswith("/userinfo") else {"id": "post1"})
         if host == "slack.com":
             if "conversations.list" in path:
                 return ok({"ok": True, "channels": [{"id": "C1", "name": "general"}]})
@@ -191,6 +211,8 @@ class _GoogleCall:
     def execute(self, *args, **kwargs):
         what = ".".join(name for name, _ in self._path)
         self._world.calls.append((f"google-{self._api}", what, self._path[-1][1] if self._path else {}))
+        if self._api == "sheets" and what == "spreadsheets.values.get" and self._path[-1][1]["range"].endswith(("!A:Z", "A1:Z100")):
+            return {"values": [["Month", "Revenue"], ["May", 250]]}
         return GOOGLE_RESPONSES.get((self._api, what), {})
 
 

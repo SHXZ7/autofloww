@@ -23,8 +23,8 @@ export function ModeSwitcher({ mode, onModeChange, className = "", isMobile = fa
             ? "bg-[#18181B] text-white shadow-xs"
             : "text-[#64748B] hover:text-[#18181B] hover:bg-[#F1F5F9]"
         }`}
-        title="Canvas"
-        aria-label="Canvas"
+        title="Controller mode (canvas)"
+        aria-label="Controller mode" aria-pressed={mode === "canvas"}
       >
         <LayoutGrid className="w-4 h-4" />
       </button>
@@ -37,8 +37,8 @@ export function ModeSwitcher({ mode, onModeChange, className = "", isMobile = fa
             ? "bg-[#18181B] text-white shadow-xs"
             : "text-[#64748B] hover:text-[#18181B] hover:bg-[#F1F5F9]"
         }`}
-        title="AI Agent"
-        aria-label="AI Agent"
+        title="Agent mode"
+        aria-label="Agent mode" aria-pressed={mode === "agent"}
       >
         <Bot className="w-4 h-4 stroke-[2]" />
       </button>

@@ -14,7 +14,7 @@ const TONES = {
   plain: "border border-[#EFE8DF] bg-white shadow-sm",
 }
 
-export default function Modal({ title, description, icon, tone = "neutral", footer, onClose, locked, width = "max-w-[420px]", children }) {
+export default function Modal({ title, description = "", icon = null, tone = "neutral", footer = null, onClose, locked = false, width = "max-w-[420px]", focusInput = true, children }) {
   const dialog = useRef(null)
   const id = useId()
 
@@ -22,9 +22,10 @@ export default function Modal({ title, description, icon, tone = "neutral", foot
   useLayoutEffect(() => {
     const element = dialog.current
     if (!element.open) element.showModal()
-    ;(element.querySelector("[data-autofocus]") || element.querySelector("input, textarea"))?.focus()
+    const focusTarget = element.querySelector("[data-autofocus]") || (focusInput ? element.querySelector("input, textarea") : null)
+    focusTarget?.focus()
     return () => element.close()
-  }, [])
+  }, [focusInput])
 
   return (
     <dialog
@@ -51,13 +52,13 @@ export default function Modal({ title, description, icon, tone = "neutral", foot
             onClick={onClose}
             disabled={locked}
             aria-label="Close"
-            className="-mr-1.5 -mt-1 cursor-pointer rounded-lg p-1.5 text-[#8A7C72] hover:bg-[#F6F1EA] hover:text-[#241812] disabled:opacity-40"
+            className="-mr-1.5 -mt-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-lg text-[#8A7C72] hover:bg-[#F6F1EA] hover:text-[#241812] disabled:opacity-40 min-[901px]:size-8"
           >
             <XMarkIcon className="h-5 w-5" />
           </button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">{children}</div>
-        {footer && <footer className="flex justify-end gap-2 border-t border-[#EFE8DF] bg-[#FCFAF7] p-4">{footer}</footer>}
+        {footer && <footer className="flex flex-wrap justify-end gap-2 border-t border-[#EFE8DF] bg-[#FCFAF7] p-4">{footer}</footer>}
       </div>
     </dialog>
   )

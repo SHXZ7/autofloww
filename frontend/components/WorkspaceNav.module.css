@@ -80,26 +80,26 @@
 .profile small { display: block; margin-top: 2px; font-weight: 450; color: #756960; }
 .account .item:hover { background: #ffede6; color: #ac3218; }
 .dock {
-  position: fixed;
-  inset: auto 8px max(9px, env(safe-area-inset-bottom));
-  margin: auto;
-  max-width: 490px;
+  order: 1;
+  flex: none;
+  position: relative;
   z-index: 60;
-  border-radius: 22px;
-  box-shadow: 0 8px 26px #3524141c;
-  padding: 6px 4px;
+  border-width: 1px 0 0;
+  padding: 4px max(6px, calc((100% - 490px) / 2)) max(4px, env(safe-area-inset-bottom));
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-.dock .item {
+.dock > .item {
   flex-direction: column;
   justify-content: center;
-  gap: 5px;
-  min-height: 55px;
-  font-size: clamp(9px, 2.65vw, 11px);
+  gap: 3px;
+  min-height: 48px;
+  font-size: clamp(10px, 2.65vw, 11px);
   font-weight: 600;
 }
-.dock .item[aria-current] { background: #ffe8dc; color: #a63519; }
+.dock .item:is([aria-current], [data-active]) { background: #ffe8dc; color: #a63519; }
+.more { display: grid; gap: 4px; }
+.more .item { min-height: 48px; padding-inline: 12px; }
 @media (prefers-reduced-motion: reduce) {
   .rail, .panel, .panel span, .brand, .item, .profile { transition: none; }
 }

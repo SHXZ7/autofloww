@@ -178,7 +178,7 @@ export default function VoiceInput({ input, setPrompt, disabled }) {
       <button type="button" disabled={disabled && !phase} onMouseDown={e => e.preventDefault()} onClick={toggle}
         title="Dictate with Gemini · Configure in Settings → Voice"
         aria-label={listening ? "Finish dictation" : "Dictate with Gemini"}
-        className="grid h-7 w-7 place-items-center rounded-full text-[#736357] hover:bg-[#F0E8DF]">
+        className="grid size-11 place-items-center rounded-full text-[#736357] hover:bg-[#F0E8DF] min-[901px]:size-7">
         {listening ? <StopIcon className="h-5 w-5 text-[#EB5E3D]" /> : <MicrophoneIcon className="h-5 w-5" />}
       </button>
       {typeof document !== "undefined" && createPortal(

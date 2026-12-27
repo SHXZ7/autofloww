@@ -5,14 +5,14 @@
 import { useId, useState } from "react"
 
 export const primaryButton =
-  "flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#EB5E3D] px-4 py-3 text-sm font-semibold text-white shadow-[0_8px_18px_-10px_rgba(217,79,47,0.8)] transition-colors hover:bg-[#D94F2F] disabled:cursor-not-allowed disabled:opacity-60"
+  "flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#EB5E3D] px-4 py-3 text-sm font-semibold text-white shadow-[0_8px_18px_-10px_rgba(217,79,47,0.8)] transition-colors hover:bg-[#D94F2F] disabled:cursor-not-allowed disabled:opacity-60 lg:min-h-0"
 
-export const textLink = "cursor-pointer font-medium text-[#C2441F] underline-offset-4 hover:underline"
+export const textLink = "inline-flex min-h-11 cursor-pointer items-center font-medium text-[#C2441F] underline-offset-4 hover:underline lg:min-h-0"
 
 export function FormHeader({ title, text }) {
   return (
-    <header className="mb-6">
-      <h1 className="text-[1.75rem] font-bold leading-tight tracking-[-0.025em] text-[#241812]">{title}</h1>
+    <header className="mb-4 sm:mb-6">
+      <h1 className="text-2xl font-bold leading-tight tracking-[-0.025em] text-[#241812] sm:text-[1.75rem]">{title}</h1>
       {text && <p className="mt-2 text-sm leading-relaxed text-[#736357]">{text}</p>}
     </header>
   )
@@ -32,7 +32,7 @@ export function Field({ label, action, trailing, hint, invalid, ...input }) {
   const id = useId()
   return (
     <div>
-      <div className="mb-1.5 flex items-baseline justify-between gap-3">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 lg:items-baseline">
         <label htmlFor={id} className="text-sm font-medium text-[#241812]">{label}</label>
         {action}
       </div>
@@ -42,7 +42,7 @@ export function Field({ label, action, trailing, hint, invalid, ...input }) {
           aria-invalid={invalid || undefined}
           // auth-field opts out of the app-wide input style in globals.css.
           // 16px text on phones stops iOS zooming in when the field is focused.
-          className={`auth-field w-full rounded-xl border bg-[#FCFAF7] px-3.5 py-2.5 text-base text-[#241812] outline-none transition-all placeholder:text-[#A89C94] focus:bg-white focus:ring-4 sm:text-sm ${
+          className={`auth-field min-h-12 w-full rounded-xl border bg-[#FCFAF7] px-3.5 py-2.5 text-base text-[#241812] outline-none transition-all placeholder:text-[#A89C94] focus:bg-white focus:ring-4 lg:min-h-0 lg:text-sm ${
             trailing ? "pr-16" : ""
           } ${
             invalid
@@ -70,7 +70,7 @@ export function PasswordField(props) {
           onClick={() => setVisible(!visible)}
           aria-label={visible ? "Hide password" : "Show password"}
           aria-pressed={visible}
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-[#736357] hover:bg-[#F6F1EA] hover:text-[#241812]"
+          className="absolute right-1.5 top-1/2 inline-flex min-h-11 min-w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md px-2 py-1 text-xs font-medium text-[#736357] hover:bg-[#F6F1EA] hover:text-[#241812] lg:min-h-0 lg:min-w-0"
         >
           {visible ? "Hide" : "Show"}
         </button>
@@ -94,7 +94,7 @@ export function SubmitButton({ loading, loadingText, children }) {
 
 export function SwitchPrompt({ question, action, onClick }) {
   return (
-    <p className="mt-6 text-sm text-[#736357]">
+    <p className="mt-2 text-sm text-[#736357] sm:mt-6">
       {question}{" "}
       <button type="button" onClick={onClick} className={textLink}>
         {action}

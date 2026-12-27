@@ -34,14 +34,14 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "https://autoflow-f6hga9
 const GOOGLE_STEPS = new Set(["gmail_trigger", "email", "google_sheets", "file_upload"])
 
 const iconButton =
-  "flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[#5F5047] transition-colors hover:border-[#E5DCD0] hover:bg-[#F6F1EA] hover:text-[#241812] disabled:cursor-not-allowed disabled:opacity-40"
+  "flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[#5F5047] transition-colors hover:border-[#E5DCD0] hover:bg-[#F6F1EA] hover:text-[#241812] disabled:cursor-not-allowed disabled:opacity-40 min-[901px]:size-9"
 const barButton =
-  "inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3.5 text-[13px] font-semibold transition-colors disabled:cursor-not-allowed"
+  "inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-[13px] font-semibold transition-colors disabled:cursor-not-allowed min-[901px]:h-9 min-[901px]:px-3.5"
 const quiet = `${barButton} border-[#E0D6CA] bg-white text-[#241812] enabled:hover:border-[#241812] disabled:opacity-50`
 const run = `${barButton} border-[#EB5E3D] bg-[#EB5E3D] text-white enabled:hover:border-[#D94F2F] enabled:hover:bg-[#D94F2F] disabled:opacity-60`
 const stop = `${barButton} border-[#F0C4BC] bg-[#FDF1EF] text-[#B33A18] enabled:hover:border-[#C2441F] disabled:opacity-60`
 
-export default function WorkflowControls({ agent = false, runBlocked = false, onRunningChange, nodeSidebarCollapsed = false, onToggleNodeSidebar = () => {} }) {
+export default function WorkflowControls({ agent = false, mobile = false, runBlocked = false, onRunningChange, nodeSidebarCollapsed = false, onToggleNodeSidebar = () => {} }) {
   const router = useRouter()
   const notify = useNotify()
   const nodes = useFlowStore((state) => state.nodes)
@@ -317,6 +317,8 @@ export default function WorkflowControls({ agent = false, runBlocked = false, on
   }
 
   const menuItems = [
+    { label: "Open a workflow", icon: FolderOpenIcon, onClick: () => setDialog({ kind: "open" }), show: mobile },
+    { label: "New workflow", icon: PlusIcon, onClick: () => unlessUnsaved(startNew, "start a new workflow"), show: mobile },
     { label: "Save as a copy", icon: DocumentDuplicateIcon, onClick: () => setDialog({ kind: "copy" }), show: nodes.length > 0 },
     { label: "Stop schedules", icon: StopCircleIcon, onClick: stopSchedules, show: scheduleNodes.length > 0 && !live },
     { label: "Delete workflow", icon: TrashIcon, onClick: () => setDialog({ kind: "delete" }), show: Boolean(currentWorkflowId), danger: true },
@@ -362,7 +364,7 @@ export default function WorkflowControls({ agent = false, runBlocked = false, on
                 if (event.key === "Enter") event.currentTarget.blur()
                 if (event.key === "Escape") setEditingName(false)
               }}
-              className="auth-field h-8 w-full max-w-[320px] rounded-lg border border-[#EB5E3D] bg-white px-2 text-[15px] font-bold text-[#241812] outline-none ring-4 ring-[#EB5E3D]/15"
+              className="auth-field h-8 w-full max-w-[320px] rounded-lg border border-[#EB5E3D] bg-white px-2 text-base font-bold text-[#241812] outline-none ring-4 ring-[#EB5E3D]/15 min-[901px]:text-[15px]"
             />
           ) : (
             <button
@@ -372,7 +374,7 @@ export default function WorkflowControls({ agent = false, runBlocked = false, on
               className="group flex min-w-0 cursor-text items-center gap-1.5 rounded-lg px-2 py-1 -mx-2 text-left hover:bg-[#F6F1EA]"
             >
               <span className={`truncate text-[15px] font-bold ${stored || draftName ? "text-[#241812]" : "text-[#8A7C72]"}`}>{name}</span>
-              <PencilIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#A89C94] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+              <PencilIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#A89C94] transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 min-[901px]:opacity-0" />
               <span className="sr-only">(rename)</span>
             </button>
           )}
@@ -396,16 +398,16 @@ export default function WorkflowControls({ agent = false, runBlocked = false, on
       </div>
 
       {/* Actions */}
-      <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-        <button type="button" onClick={() => setDialog({ kind: "open" })} aria-label="Open a workflow" title="Open a workflow" className={`${quiet} max-lg:w-9 max-lg:px-0`}>
+      <div className="relative flex shrink-0 items-center gap-1 sm:gap-1.5">
+        <button type="button" onClick={() => setDialog({ kind: "open" })} aria-label="Open a workflow" title="Open a workflow" className={`${quiet} max-[900px]:hidden max-lg:w-9 max-lg:px-0`}>
           <FolderOpenIcon aria-hidden="true" className="h-4 w-4" />
           <span className="hidden lg:inline">Open</span>
         </button>
-        <button type="button" onClick={() => unlessUnsaved(startNew, "start a new workflow")} aria-label="New workflow" title="New workflow" className={`${iconButton} max-sm:hidden`}>
+        <button type="button" onClick={() => unlessUnsaved(startNew, "start a new workflow")} aria-label="New workflow" title="New workflow" className={`${iconButton} max-[900px]:hidden`}>
           <PlusIcon className="h-[18px] w-[18px]" />
         </button>
 
-        <div ref={menu} className="relative">
+        <div ref={menu} className="min-[901px]:relative">
           <button
             type="button"
             onClick={() => setMenuOpen(!menuOpen)}
@@ -419,18 +421,14 @@ export default function WorkflowControls({ agent = false, runBlocked = false, on
             <EllipsisHorizontalIcon className="h-5 w-5" />
           </button>
           {menuOpen && (
-            <div role="menu" className="settings-enter absolute right-0 top-11 z-50 w-56 overflow-hidden rounded-xl border border-[#E5DCD0] bg-white p-1 shadow-[0_18px_40px_-18px_rgba(36,24,18,0.45)]">
-              <button role="menuitem" type="button" onClick={() => { setMenuOpen(false); unlessUnsaved(startNew, "start a new workflow") }} className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-[#241812] hover:bg-[#F6F1EA] sm:hidden">
-                <PlusIcon aria-hidden="true" className="h-4 w-4 text-[#8A7C72]" />
-                New workflow
-              </button>
+            <div role="menu" className="settings-enter absolute right-0 top-full z-50 mt-1 max-h-[65dvh] w-56 overflow-y-auto rounded-xl border border-[#E5DCD0] bg-white p-1 shadow-[0_18px_40px_-18px_rgba(36,24,18,0.45)]">
               {menuItems.map(({ label, icon: Icon, onClick, danger }) => (
                 <button
                   key={label}
                   role="menuitem"
                   type="button"
                   onClick={() => { setMenuOpen(false); onClick() }}
-                  className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium hover:bg-[#F6F1EA] ${danger ? "text-[#B33A18]" : "text-[#241812]"}`}
+                  className={`flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium hover:bg-[#F6F1EA] min-[901px]:min-h-0 ${danger ? "text-[#B33A18]" : "text-[#241812]"}`}
                 >
                   <Icon aria-hidden="true" className={`h-4 w-4 ${danger ? "" : "text-[#8A7C72]"}`} />
                   {label}
@@ -440,7 +438,7 @@ export default function WorkflowControls({ agent = false, runBlocked = false, on
           )}
         </div>
 
-        <span aria-hidden="true" className="mx-0.5 hidden h-6 w-px bg-[#E5DCD0] sm:block" />
+        <span aria-hidden="true" className="mx-0.5 hidden h-6 w-px bg-[#E5DCD0] min-[901px]:block" />
 
         <button
           type="button"
@@ -448,21 +446,21 @@ export default function WorkflowControls({ agent = false, runBlocked = false, on
           disabled={saving || (!dirty && Boolean(currentWorkflowId)) || nodes.length === 0}
           aria-label={dirty || !currentWorkflowId ? "Save" : "Saved"}
           title="Save (Ctrl+S)"
-          className={`${quiet} max-sm:w-9 max-sm:px-0`}
+          className={`${quiet} max-[900px]:w-11 max-[900px]:px-0`}
         >
           {saving ? <Spinner /> : <CheckIcon aria-hidden="true" className="h-4 w-4 stroke-[2.2]" />}
-          <span className="hidden sm:inline">{saving ? "Saving…" : currentWorkflowId && !dirty ? "Saved" : "Save"}</span>
+          <span className="hidden min-[901px]:inline">{saving ? "Saving…" : currentWorkflowId && !dirty ? "Saved" : "Save"}</span>
         </button>
 
         {live ? (
-          <button type="button" onClick={() => setDialog({ kind: "stop" })} aria-label="Stop" className={`${stop} max-sm:w-9 max-sm:px-0`}>
+          <button type="button" onClick={() => setDialog({ kind: "stop" })} aria-label="Stop" className={stop}>
             <StopIcon aria-hidden="true" className="h-4 w-4" />
-            <span className="hidden sm:inline">Stop</span>
+            <span>Stop</span>
           </button>
         ) : (
-          <button type="button" onClick={startRun} disabled={busy || runBlocked} aria-label={busy ? "Running" : "Run"} className={`${run} max-sm:w-9 max-sm:px-0`}>
+          <button type="button" onClick={startRun} disabled={busy || runBlocked} aria-label={busy ? "Running" : "Run"} className={run}>
             {busy ? <Spinner /> : <PlayIcon aria-hidden="true" className="h-4 w-4" />}
-            <span className="hidden sm:inline">{busy ? "Running…" : "Run"}</span>
+            <span>{busy ? "Running…" : "Run"}</span>
           </button>
         )}
       </div>

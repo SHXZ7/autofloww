@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from "react"
 import Link from "next/link"
-import { ArrowUpRight, Check, Copy, Eye, EyeOff, History, Link2, RefreshCw, X } from "lucide-react"
+import { ArrowUpRight, Check, Copy, Eye, EyeOff, History, Link2, RefreshCw } from "lucide-react"
 import { useFlowStore } from "../stores/flowStore"
 import { nodeType } from "../lib/nodeTypes"
 import { orderedSteps, stepName } from "../lib/draft"
 import { destination } from "../lib/workflowLinks"
 import LeadFormLinks from "./LeadFormLinks"
+import Modal from "./shell/Modal"
 
 function Address({ value }) {
   const [visible, reveal] = useState(false)
@@ -83,15 +84,16 @@ export default function WorkflowLinks({ api, mobile }) {
     return entry ? [{ node, ...entry }] : []
   })
 
-  const panel = <aside aria-label="Workflow links" className="flex max-h-full w-full flex-col overflow-hidden rounded-2xl border border-[#E5DCD0] bg-white text-xs text-[#30241E] shadow-[0_8px_24px_#3924170d]">
-    <header className="flex items-center gap-2 border-b border-[#EEE6DD] px-4 py-3">
+  const refreshButton = id && <button type="button" title="Refresh links from run history" aria-label="Refresh links" className="rounded-lg p-1.5 hover:bg-[#F7F1EB] max-[900px]:grid max-[900px]:size-11 max-[900px]:place-items-center"
+    onClick={() => setRefresh(r => r + 1)}><RefreshCw size={14} /></button>
+  const panel = <aside aria-label={mobile ? undefined : "Workflow links"} className={mobile ? "text-sm text-[#30241E]" : "flex max-h-full w-full flex-col overflow-hidden rounded-2xl border border-[#E5DCD0] bg-white text-xs text-[#30241E] shadow-[0_8px_24px_#3924170d]"}>
+    {!mobile && <header className="flex items-center gap-2 border-b border-[#EEE6DD] px-4 py-3">
       <Link2 size={17} className="text-[#CE4726]" />
       <h2 className="flex-1 text-sm font-semibold">Workflow links</h2>
-      {id && <button type="button" title="Refresh links from run history" aria-label="Refresh links" className="rounded-lg p-1.5 hover:bg-[#F7F1EB]"
-        onClick={() => setRefresh(r => r + 1)}><RefreshCw size={14} /></button>}
-      {mobile && <button type="button" aria-label="Close links" onClick={() => setOpen(false)} className="p-1.5"><X size={16} /></button>}
-    </header>
-    <div className="min-h-0 overflow-y-auto overscroll-contain px-4">
+      {refreshButton}
+    </header>}
+    <div className={mobile ? "" : "min-h-0 overflow-y-auto overscroll-contain px-4"}>
+      {mobile && id && <div className="flex justify-end">{refreshButton}</div>}
       {history?.id === id && history?.failed && <p role="status" className="py-2 text-[#A93E21]">Couldn’t load previous links. Try refreshing.</p>}
       {!items.length && <p className="py-4 leading-5 text-[#75665B]">This workflow has no external links. Find its results in Runs.</p>}
       <ul className="divide-y divide-[#F0EAE4]">
@@ -118,17 +120,14 @@ export default function WorkflowLinks({ api, mobile }) {
         })}
       </ul>
     </div>
-    <Link href="/runs" className="flex items-center gap-2 border-t border-[#EEE6DD] bg-[#FCFAF8] px-4 py-3 font-semibold hover:bg-[#F6F1EA]">
+    <Link href="/runs" onClick={mobile ? () => setOpen(false) : undefined} className="flex min-h-11 items-center gap-2 border-t border-[#EEE6DD] bg-[#FCFAF8] px-4 py-3 font-semibold hover:bg-[#F6F1EA] min-[901px]:min-h-0">
       <History size={15} />Run history<ArrowUpRight size={14} className="ml-auto" />
     </Link>
   </aside>
   if (!mobile) return <div className="w-[clamp(254px,23vw,320px)] shrink-0 bg-[#F6F1EA] py-3 pr-3">{panel}</div>
   return <>
-    <button type="button" className="absolute left-3 top-3 z-30 flex items-center gap-2 rounded-xl border border-[#E5DCD0] bg-white px-3 py-2 text-xs font-semibold shadow-sm"
-      aria-expanded={open} onClick={() => setOpen(true)}><Link2 size={15} /> Links</button>
-    {open && <div className="absolute inset-0 z-40 flex justify-end bg-black/20 p-3" onKeyDown={e => { if (e.key === "Escape") setOpen(false) }}>
-      <button type="button" aria-label="Dismiss links" className="absolute inset-0" onClick={() => setOpen(false)} />
-      <div className="relative w-full max-w-xs">{panel}</div>
-    </div>}
+    <button type="button" className="flex min-h-11 items-center gap-1.5 rounded-lg border border-[#E5DCD0] bg-white px-3 text-xs font-semibold"
+      aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}><Link2 size={15} aria-hidden /> Links</button>
+    {open && <Modal title="Workflow links" onClose={() => setOpen(false)} focusInput={false}>{panel}</Modal>}
   </>
 }

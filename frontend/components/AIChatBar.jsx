@@ -16,6 +16,12 @@ import { useEditorField, useFlowStore } from "../stores/flowStore"
 import { nodeType } from "../lib/nodeTypes"
 import { removeDraftStep, stepName } from "../lib/draft"
 import VoiceInput from "./VoiceInput"
+import Modal from "./shell/Modal"
+
+function ComposerMenu({ mobile, title, onClose, className, children }) {
+  if (mobile) return <Modal title={title} onClose={onClose} focusInput={false}>{children}</Modal>
+  return <div className={className}>{children}</div>
+}
 
 const WORKFLOW_PRESETS = [
   {
@@ -316,12 +322,13 @@ export default function AIChatBar({
   const currentModelOption = liveModels.find(m => m.id === activeModel) || { name: "Select model" }
 
   const isHero = !hasNodes && !agent
+  const canCollapse = isMobile && !isHero && !isGenerating
 
   return (
     <div
       ref={dropdownRef}
       className={`w-full transition-all duration-300 ease-out flex flex-col items-center ${
-        isHero
+        isMobile ? "max-w-[760px] px-2" : isHero
           ? "max-w-[740px] px-4"
           : "max-w-[760px] px-3 sm:px-4"
       }`}
@@ -330,7 +337,7 @@ export default function AIChatBar({
       }}
     >
       {/* ─── Hero Header (shown when canvas is empty and not configuring) ─── */}
-      {isHero && !pendingWorkflow && (
+      {isHero && !isMobile && !pendingWorkflow && (
         <div className="flex flex-col items-center text-center mb-5 sm:mb-6 select-none animate-fadeIn">
           {/* Robot / Chat Bubble Avatar Logo */}
           <div className="mb-3.5 relative group">
@@ -380,7 +387,7 @@ export default function AIChatBar({
 
           {/* ─── Review the AI's draft before it goes on the canvas ─── */}
           {pendingWorkflow && (
-            <div className="mb-2 rounded-2xl bg-white border border-[#E5DCD0] shadow-[0_1px_2px_rgba(36,24,18,0.04),0_8px_24px_rgba(36,24,18,0.08)] text-left animate-fadeIn">
+            <div className="mb-2 max-[900px]:max-h-[min(32dvh,max(64px,calc(100dvh-288px)))] max-[900px]:overflow-y-auto rounded-2xl bg-white border border-[#E5DCD0] shadow-[0_1px_2px_rgba(36,24,18,0.04),0_8px_24px_rgba(36,24,18,0.08)] text-left animate-fadeIn">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 sm:px-4 py-3">
                 <div className="min-w-0 flex-1 basis-56">
                   <p className="text-[13px] font-semibold text-[#241812] leading-snug">
@@ -473,7 +480,7 @@ export default function AIChatBar({
           <div className="w-full bg-white rounded-[22px] border border-[#E2E8F0] shadow-[0_12px_36px_rgba(24,24,27,0.06)] hover:shadow-[0_16px_44px_rgba(24,24,27,0.09)] transition-all duration-200 focus-within:border-[#94A3B8] focus-within:ring-2 focus-within:ring-black/5 overflow-visible relative">
 
             {/* Input Textarea Area */}
-            <div className="px-4 sm:px-5 pt-3.5 pb-2 relative">
+            <div className={`relative ${isMobile ? "px-3 pb-0 pt-2" : "px-4 pb-2 pt-3.5 sm:px-5"}`}>
               <textarea
                 ref={textareaRef}
                 disabled={blocked}
@@ -490,20 +497,26 @@ export default function AIChatBar({
                     : agent ? (hasNodes ? "What should I change?" : "Describe what you want to automate…")
                     : activeExample
                 }
-                rows={isHero ? 2 : 1}
-                className="w-full bg-transparent text-[14px] sm:text-[15px] text-[#18181B] placeholder-[#94A3B8] placeholder:font-normal font-normal outline-none resize-none leading-relaxed tracking-normal pr-3 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+                rows={isHero && !isMobile ? 2 : 1}
+                className={`w-full resize-none overflow-y-auto bg-transparent font-normal leading-relaxed text-[#18181B] outline-none placeholder:font-normal placeholder:text-[#94A3B8] ${isMobile ? "text-base" : "text-[14px] sm:text-[15px]"} ${canCollapse ? "pr-11" : "pr-1"}`}
                 style={{
-                  minHeight: isHero ? "64px" : agent && hasNodes ? "26px" : "44px",
-                  maxHeight: "180px",
+                  minHeight: isMobile ? "36px" : isHero ? "64px" : agent && hasNodes ? "26px" : "44px",
+                  maxHeight: isMobile ? "min(96px, 22dvh)" : "180px",
                 }}
               />
+              {canCollapse && (
+                <button type="button" aria-label="Collapse AI prompt" onClick={() => setDockCollapsed(true)}
+                  className="absolute right-0.5 top-0 grid size-11 place-items-center rounded-lg text-[#736357] hover:bg-[#F6F1EA]">
+                  <ChevronDownIcon className="size-4" />
+                </button>
+              )}
             </div>
 
             {/* Bottom Controls Toolbar */}
-            <div className="px-3.5 sm:px-4 pb-3 pt-1 flex items-center justify-between gap-2 border-t border-transparent">
+            <div className={`flex items-center justify-between border-t border-transparent ${isMobile ? "gap-1 px-1.5 pb-1.5" : "gap-2 px-3.5 pb-3 pt-1 sm:px-4"}`}>
 
               {/* Left Actions: + button, Model Selector, Presets */}
-              <div className="flex items-center gap-1.5 sm:gap-2">
+              <div className="flex min-w-0 items-center gap-0 min-[901px]:gap-2">
 
                 {/* Plus (+) Context Button */}
                 <div className="relative">
@@ -515,15 +528,15 @@ export default function AIChatBar({
                       setPresetsDropdownOpen(false)
                     }}
                     title="Add context, triggers, or integrations"
-                    className="w-7 h-7 rounded-full border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#18181B] flex items-center justify-center transition-colors cursor-pointer"
+                    className="size-11 rounded-full border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#18181B] flex items-center justify-center transition-colors cursor-pointer min-[901px]:size-7"
                   >
                     <PlusIcon className="w-3.5 h-3.5 stroke-[2.5]" />
                   </button>
 
                   {/* Context Popup */}
                   {contextMenuOpen && (
-                    <div className="absolute left-0 bottom-9 w-52 bg-white rounded-xl border border-[#E2E8F0] shadow-xl p-1.5 z-50 text-left animate-fadeIn">
-                      <div className="text-[11px] font-bold text-[#94A3B8] uppercase px-2 py-1">Quick Triggers</div>
+                    <ComposerMenu mobile={isMobile} title="Quick triggers" onClose={() => setContextMenuOpen(false)} className="absolute left-0 bottom-9 w-52 bg-white rounded-xl border border-[#E2E8F0] shadow-xl p-1.5 z-50 text-left animate-fadeIn">
+                      {!isMobile && <div className="text-[11px] font-bold text-[#94A3B8] uppercase px-2 py-1">Quick Triggers</div>}
                       <button
                         onClick={() => {
                           setPrompt((p) => p ? `${p} Triggered by incoming webhook.` : "Listen for inbound webhook payload and process with AI.")
@@ -551,12 +564,12 @@ export default function AIChatBar({
                       >
                         ⏰ Scheduled Cron
                       </button>
-                    </div>
+                    </ComposerMenu>
                   )}
                 </div>
 
                 {/* Model Selector Dropdown */}
-                <div className="relative">
+                <div className="relative min-w-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -564,7 +577,7 @@ export default function AIChatBar({
                       setPresetsDropdownOpen(false)
                       setContextMenuOpen(false)
                     }}
-                    className="h-7 px-2.5 rounded-full hover:bg-[#F1F5F9] text-xs font-semibold text-[#475569] hover:text-[#0F172A] flex items-center gap-1.5 transition-colors cursor-pointer border border-transparent hover:border-[#E2E8F0]"
+                    className="h-11 min-w-11 max-w-full px-1 rounded-full hover:bg-[#F1F5F9] text-xs font-semibold text-[#475569] hover:text-[#0F172A] flex items-center gap-0.5 transition-colors cursor-pointer border border-transparent hover:border-[#E2E8F0] min-[901px]:h-7 min-[901px]:gap-1.5 min-[901px]:px-2.5"
                     title={`Current Model: ${currentModelOption.name || currentModelOption.id}`}
                   >
                     <span className="truncate max-w-[62px] sm:max-w-[130px]">{currentModelOption.name || currentModelOption.id}</span>
@@ -573,9 +586,9 @@ export default function AIChatBar({
 
                   {/* Dropdown Menu showing Live Available Models */}
                   {modelDropdownOpen && (
-                    <div className="absolute left-0 bottom-9 w-64 bg-white rounded-2xl border border-[#E2E8F0] shadow-xl p-1.5 z-50 text-left animate-fadeIn">
+                    <ComposerMenu mobile={isMobile} title="Select AI model" onClose={() => setModelDropdownOpen(false)} className="absolute left-0 bottom-9 w-64 bg-white rounded-2xl border border-[#E2E8F0] shadow-xl p-1.5 z-50 text-left animate-fadeIn">
                       <div className="text-[11px] font-bold text-[#94A3B8] uppercase px-2 py-1.5 tracking-wider">
-                        Select AI Model
+                        {!isMobile && "Select AI Model"}
                         <button type="button" className="float-right text-[#B43A20]" disabled={isRefreshingModels} onClick={handleRefreshModels}>Refresh</button>
                         {!liveModels.length && <p className="mt-3 normal-case">No models loaded. Check API keys or refresh.</p>}
                       </div>
@@ -618,7 +631,7 @@ export default function AIChatBar({
                           )
                         })}
                       </div>
-                    </div>
+                    </ComposerMenu>
                   )}
                 </div>
 
@@ -633,15 +646,15 @@ export default function AIChatBar({
                       setContextMenuOpen(false)
                     }}
                     title="Workflow Ideas & Presets"
-                    className="w-7 h-7 rounded-lg hover:bg-[#F1F5F9] text-[#64748B] hover:text-[#0F172A] flex items-center justify-center transition-colors cursor-pointer"
+                    className="size-11 rounded-lg hover:bg-[#F1F5F9] text-[#64748B] hover:text-[#0F172A] flex items-center justify-center transition-colors cursor-pointer min-[901px]:size-7"
                   >
                     <Square3Stack3DIcon className="w-4 h-4" />
                   </button>
 
                   {/* Presets Menu */}
                   {presetsDropdownOpen && (
-                    <div className="absolute left-0 bottom-9 w-72 sm:w-80 bg-white rounded-xl border border-[#E2E8F0] shadow-xl p-2 z-50 text-left animate-fadeIn">
-                      <div className="text-[11px] font-bold text-[#94A3B8] uppercase px-2 py-1">Popular Automation Presets</div>
+                    <ComposerMenu mobile={isMobile} title="Workflow presets" onClose={() => setPresetsDropdownOpen(false)} className="absolute left-0 bottom-9 w-72 sm:w-80 bg-white rounded-xl border border-[#E2E8F0] shadow-xl p-2 z-50 text-left animate-fadeIn">
+                      {!isMobile && <div className="text-[11px] font-bold text-[#94A3B8] uppercase px-2 py-1">Popular Automation Presets</div>}
                       <div className="flex flex-col gap-1 mt-1">
                         {WORKFLOW_PRESETS.map((preset, idx) => (
                           <button
@@ -650,7 +663,7 @@ export default function AIChatBar({
                             onClick={() => {
                               setPrompt(preset.prompt)
                               setPresetsDropdownOpen(false)
-                              if (textareaRef.current) textareaRef.current.focus()
+                              if (!isMobile) textareaRef.current?.focus()
                             }}
                             className="w-full text-left p-2 rounded-lg hover:bg-[#F8FAFC] transition-colors cursor-pointer group"
                           >
@@ -663,21 +676,21 @@ export default function AIChatBar({
                           </button>
                         ))}
                       </div>
-                    </div>
+                    </ComposerMenu>
                   )}
                 </div>
 
               </div>
 
               {/* Voice, enhance and submit */}
-              <div className="flex items-center gap-2 sm:gap-2.5">
+              <div className="flex shrink-0 items-center gap-0 min-[901px]:gap-2.5">
 
                 <VoiceInput input={textareaRef} setPrompt={setPrompt} disabled={isGenerating} />
                 <button
                   type="button"
                   onClick={handleEnhancePrompt}
                   title="Enhance prompt with AI"
-                  className={`w-7 h-7 rounded-lg hover:bg-[#F1F5F9] text-[#94A3B8] hover:text-[#18181B] flex items-center justify-center transition-all cursor-pointer ${
+                  className={`size-11 rounded-lg hover:bg-[#F1F5F9] text-[#94A3B8] hover:text-[#18181B] flex items-center justify-center transition-all cursor-pointer min-[901px]:size-7 ${
                     wandPulsing ? "scale-110 text-[#EB5E3D]" : ""
                   }`}
                 >
@@ -704,7 +717,7 @@ export default function AIChatBar({
                       ? "Modify workflow (Enter)"
                       : "Generate workflow (Enter)"
                   }
-                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                  className={`size-11 rounded-full flex items-center justify-center transition-all cursor-pointer min-[901px]:size-8 ${
                     prompt.trim() && !isGenerating
                       ? "bg-[#3F3F46] hover:bg-[#18181B] text-white active:scale-95 shadow-xs"
                       : "bg-[#E4E4E7] text-[#A1A1AA] cursor-not-allowed"
